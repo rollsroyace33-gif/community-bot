@@ -55,7 +55,7 @@ function summary(guildId) {
   const line = (k) => {
     const key = FEATURE_OF[k] || k;
     const id = guilds.getFeatureChannel(s, key); // exactly the channel the feature uses
-    return `${SHORT[k]}: ${id ? `<#${id}>${tag(key)}` : '*not set*'}`;
+    return `${SHORT[k] || k}: ${id ? `<#${id}>${tag(key)}` : '*not set*'}`;
   };
   const keys = channelKeys(guildId).map(([k]) => k);
   const rows = [];
@@ -65,40 +65,74 @@ function summary(guildId) {
   const roleFrom = home ? (typeof saved.pingRoleId === 'string' ? ' (/setup)' : s.pingRoleId ? ' (.env)' : '') : '';
   const bossFrom = home ? (String(row?.boss_user_id || '').trim() ? ' (/setup)' : s.bossUserId ? ' (.env)' : '') : '';
   rows.push(`Game ping role: ${s.pingRoleId ? `<@&${s.pingRoleId}>${roleFrom}` : '*none*'} · Boss: ${s.bossUserId ? `<@${s.bossUserId}>${bossFrom}` : '*not set*'}`);
-  rows.push(`Knowledge sources: ${s.knowledgeSources.length ? s.knowledgeSources.map((id) => `<#${id}>`).join(', ') : '*none chosen*'}`);
+  const sources = arr(s.knowledgeSources, 'knowledge source list');
+  rows.push(`Knowledge sources: ${sources.length ? sources.map((id) => `<#${id}>`).join(', ') : '*none chosen*'}`);
   rows.push(`Ticket instructions: ${s.ticketInstructions ? `"${s.ticketInstructions}"` : home ? '*the usual HΛVØCZ ticket button (not changed)*' : '*not set*'}`);
   if (!guilds.getFeatureChannel(s, 'logs')) rows.push(`(No logs channel: feature logs and notices are not sent anywhere${home ? '. Choose one here or set LOGS_CHANNEL_ID. Purchase records keep going to REDEEM_LOGS_CHANNEL_ID' : ''}.)`);
   return rows.join('\n');
 }
 
+// ---- robustness: /setup must open even when something it reads is missing (an old file on the server, a list
+// that is not defined, a table not created yet). A missing item = an empty list / no option + ONE log line naming it.
+const warned = new Set();
+function warnOnce(item, why) {
+  if (warned.has(item)) return;
+  warned.add(item);
+  console.error(`[setup] ${item} is missing: ${why}. /setup still opens without it.`);
+}
+const arr = (v, item) => {
+  if (Array.isArray(v)) return v;
+  if (item) warnOnce(item, `expected a list, got ${v === null ? 'null' : typeof v}`);
+  return [];
+};
+// wallet submissions live in src/wallets.js: read lazily, never assumed to be there
+function walletsModule() {
+  try {
+    return require('../wallets');
+  } catch (err) {
+    warnOnce('src/wallets.js', `cannot be loaded (${err.message})`);
+    return {};
+  }
+}
+// THE three list roles /setup offers (OG, WL, Free Mint Access). An old src/wallets.js has no BUILTIN_LISTS.
+const walletLists = () => arr(walletsModule().BUILTIN_LISTS, 'BUILTIN_LISTS in src/wallets.js (an older src/wallets.js is on the server: upload the new one)').filter((l) => l && l.key && l.label);
+// a function of src/wallets.js, or null (+ one log line) when the file on the server does not have it
+function walletFn(name) {
+  const fn = walletsModule()[name];
+  if (typeof fn === 'function') return fn;
+  warnOnce(`${name}() in src/wallets.js`, 'an older src/wallets.js is on the server: upload the new one');
+  return null;
+}
+const MAX_MENU = 25; // Discord's limit of options in one select menu
+
 function menuRow(guildId) {
-  return new ActionRowBuilder().addComponents(
-    new StringSelectMenuBuilder()
-      .setCustomId('setup:menu')
-      .setPlaceholder('What do you want to change?')
-      .addOptions(
-        ...channelKeys(guildId).map(([value, label]) => ({ label, value: `ch:${value}` })),
-        { label: 'Role to ping for games', value: 'role' },
-        { label: 'Knowledge source channels (announcements, roadmap, rules, FAQ...)', value: 'sources' },
-        { label: 'Boss (the admin Vexo obeys in the control channel)', value: 'boss' },
-        { label: 'Ticket instructions (how winners and buyers claim prizes)', value: 'ticket' },
-        ...WALLET_LISTS.map((l) => ({ label: `Wallet list role: ${l.role.replace(/ role$/, '')}`, value: `wrole:${l.key}` })),
-        { label: 'Post / refresh the wallet panels', value: 'wpanel' }
-      )
-  );
+  const lists = walletLists();
+  const options = [
+    ...arr(channelKeys(guildId), 'channel keys').map(([value, label]) => ({ label: String(label).slice(0, 100), value: `ch:${value}` })),
+    { label: 'Role to ping for games', value: 'role' },
+    { label: 'Knowledge source channels (announcements, roadmap, rules, FAQ...)', value: 'sources' },
+    { label: 'Boss (the admin Vexo obeys in the control channel)', value: 'boss' },
+    { label: 'Ticket instructions (how winners and buyers claim prizes)', value: 'ticket' },
+    ...lists.map((l) => ({ label: `Wallet list role: ${String(l.role || l.label).replace(/ role$/, '')}`.slice(0, 100), value: `wrole:${l.key}` })),
+    ...(lists.length ? [{ label: 'Post / refresh the wallet panels', value: 'wpanel' }] : []),
+  ];
+  if (options.length > MAX_MENU) warnOnce('menu space', `${options.length} options, Discord allows ${MAX_MENU}: the last ones are left out`);
+  return new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('setup:menu').setPlaceholder('What do you want to change?').addOptions(...options.slice(0, MAX_MENU)));
 }
 // wallet submissions: the three list roles (OG, WL, Free Mint Access) and the two panels (src/wallets.js)
-const WALLET_LISTS = require('../wallets').BUILTIN_LISTS;
 async function walletLine(guildId) {
-  const wallets = require('../wallets');
+  const lists0 = walletLists();
+  const listsOf = walletFn('listsOf');
+  const listRoles = walletFn('listRoles');
+  if (!lists0.length || !listsOf || !listRoles) return 'Wallet list roles: *(not available: src/wallets.js on the server is outdated, upload it again)*';
   try {
-    const lists = wallets.listsOf(await wallets.listRoles(guildId));
+    const lists = arr(listsOf(await listRoles(guildId)), 'saved wallet lists');
     const one = (b) => {
       const l = lists.find((x) => x.key === b.key);
-      return `${b.label}: ${l ? l.roleIds.map((id) => `<@&${id}>`).join(', ') : '*not set*'}`;
+      return `${b.label}: ${l ? arr(l.roleIds).map((id) => `<@&${id}>`).join(', ') : '*not set*'}`;
     };
-    const extra = lists.filter((l) => !WALLET_LISTS.some((b) => b.key === l.key));
-    return `Wallet list roles: ${WALLET_LISTS.map(one).join(' · ')}${extra.length ? ` · +${extra.length} more (/wallet roles list)` : ''}`;
+    const extra = lists.filter((l) => !lists0.some((b) => b.key === l.key));
+    return `Wallet list roles: ${lists0.map(one).join(' · ')}${extra.length ? ` · +${extra.length} more (/wallet roles list)` : ''}`;
   } catch {
     return 'Wallet list roles: *(wallet tables not ready: run the wallet SQL in Supabase)*';
   }
@@ -106,7 +140,15 @@ async function walletLine(guildId) {
 // post / update both wallet panels -> a note for the setup message ('' when the feature is locked here)
 async function walletPanels(interaction) {
   if (!plans.hasFeature(interaction.guildId, 'wallets')) return '';
-  return require('../wallets').panelNote(await require('../wallets').ensurePanels(interaction.client, interaction.guild));
+  const ensure = walletFn('ensurePanels');
+  const note = walletFn('panelNote');
+  if (!ensure || !note) return '⚠️ The wallet panels could not be posted: src/wallets.js on the server is outdated (upload it again).';
+  try {
+    return note(await ensure(interaction.client, interaction.guild)) || '';
+  } catch (err) {
+    console.error('setup wallet panels:', err.message);
+    return `⚠️ The wallet panels could not be posted: ${err.message}`;
+  }
 }
 const createRow = (missing) =>
   new ActionRowBuilder().addComponents(
@@ -116,12 +158,13 @@ const createRow = (missing) =>
 async function panel(guild, note = '') {
   const guildId = guild?.id || guilds.homeId();
   const home = guilds.isHome(guildId);
-  const missing = home && guild ? await setup.missingHome(guild) : [];
+  const missing = home && guild ? arr(await setup.missingHome(guild), 'missing home channels') : [];
   const homeNote = home
-    ? `\nHome server: a value chosen here is used instead of the .env value; anything not chosen keeps its .env value. ${missing.length ? `Missing: ${missing.map((k) => `**${SHORT[k]}**`).join(', ')} (press **Create missing channels**).` : 'SOL Radar, NFT Radar, Giveaways, Wallet submit and Wallet log all have a channel.'}`
+    ? `\nHome server: a value chosen here is used instead of the .env value; anything not chosen keeps its .env value. ${missing.length ? `Missing: ${missing.map((k) => `**${SHORT[k] || k}**`).join(', ')} (press **Create missing channels**).` : 'SOL Radar, NFT Radar, Giveaways, Wallet submit and Wallet log all have a channel.'}`
     : '';
+  const stale = require('../buildCheck').staleText();
   return {
-    content: `${BUILD_LINE}\n${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}\n${await walletLine(guildId)}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
+    content: `${BUILD_LINE}\n${stale ? `${stale}\n` : ''}${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}\n${await walletLine(guildId)}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
     components: home ? [menuRow(guildId), createRow(missing)] : [menuRow(guildId)],
     allowedMentions: { parse: [] },
   };
@@ -138,13 +181,15 @@ async function execute(interaction) {
     if (res.error === 'missing_permissions') note = setup.permissionHelp(res.missing);
     else if (res.error) note = `⚠️ Setup hit a problem: ${res.error}. Try /setup again.`;
     else {
-      note = res.created.length ? `✅ Created: ${res.created.map((k) => `**${setup.KEYS[k].name}**`).join(', ')}.` : '✅ Everything is in place, nothing new was created.';
-      if (res.missing.length) note += `\n⚠️ Still missing permissions: **${res.missing.join(', ')}** (some features will not work until my role has them).`;
-      if (res.created.includes('marketplace') && plans.hasFeature(interaction, 'marketplace')) {
+      const created = arr(res.created, 'created channel list');
+      const stillMissing = arr(res.missing, 'missing permission list');
+      note = created.length ? `✅ Created: ${created.map((k) => `**${setup.KEYS[k]?.name || k}**`).join(', ')}.` : '✅ Everything is in place, nothing new was created.';
+      if (stillMissing.length) note += `\n⚠️ Still missing permissions: **${stillMissing.join(', ')}** (some features will not work until my role has them).`;
+      if (created.includes('marketplace') && plans.hasFeature(interaction, 'marketplace')) {
         await require('../marketplace').ensureHeader(interaction.client, interaction.guildId).catch(() => {});
       }
       // a wallet channel was just created: its panels are posted right away
-      if (res.created.includes('wallet') || res.created.includes('walletLog')) {
+      if (created.includes('wallet') || created.includes('walletLog')) {
         const w = await walletPanels(interaction);
         if (w) note += `\n${w}`;
       }
@@ -171,8 +216,13 @@ async function handleComponent(interaction) {
     let note;
     if (res.error === 'missing_permissions') note = setup.permissionHelp(res.missing);
     else if (res.error) note = `⚠️ I could not create the channels: ${res.error}.`;
-    else if (!res.created.length && !res.reused.length) note = '✅ Nothing was missing.';
-    else note = [res.created.length && `✅ Created: ${res.created.map((k) => `${SHORT[k]} <#${res.ids[k]}>`).join(', ')}.`, res.reused.length && `♻️ Found and now using: ${res.reused.map((k) => `${SHORT[k]} <#${res.ids[k]}>`).join(', ')} (already existed, not duplicated or changed).`].filter(Boolean).join('\n');
+    else {
+      const created = arr(res.created, 'created channel list');
+      const reused = arr(res.reused, 'reused channel list');
+      const ids = res.ids || {};
+      if (!created.length && !reused.length) note = '✅ Nothing was missing.';
+      else note = [created.length && `✅ Created: ${created.map((k) => `${SHORT[k] || k} <#${ids[k]}>`).join(', ')}.`, reused.length && `♻️ Found and now using: ${reused.map((k) => `${SHORT[k] || k} <#${ids[k]}>`).join(', ')} (already existed, not duplicated or changed).`].filter(Boolean).join('\n');
+    }
     if (res.ids?.wallet || res.ids?.walletLog) {
       const w = await walletPanels(interaction); // the wallet channels are set now: post their panels
       if (w) note += `\n${w}`;
@@ -193,7 +243,7 @@ async function handleComponent(interaction) {
     if (pick === 'role') return withMenu('Choose the role I ping when a game opens (choose none to ping nobody).', new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId('setup:role').setMinValues(0).setMaxValues(1).setPlaceholder('Choose a role')));
     if (pick === 'sources') return withMenu(`Choose the channels I should learn from (announcements, roadmap, lore, rules, FAQ...). I read their history once and keep learning from new posts. I never learn from normal chat channels unless you pick them here.${home ? ' In this server they are learned into a separate sheet: knowledge.md and the facts the boss taught are never changed.' : ''}`, new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder().setCustomId('setup:sources').setChannelTypes(...textTypes).setMinValues(0).setMaxValues(10).setPlaceholder('Choose up to 10 channels')));
     if (pick.startsWith('wrole:')) {
-      const list = WALLET_LISTS.find((l) => l.key === pick.slice(6));
+      const list = walletLists().find((l) => l.key === pick.slice(6));
       if (!list) return show();
       if (!plans.hasFeature(guildId, 'wallets')) return show(plans.lockedText(true));
       return withMenu(`Choose the **${list.role}**: only members with this role can press **Submit ${list.label} Wallet** on the wallet panel. Choose none to remove the ${list.label} list from the panel.`, new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId(`setup:wrole:${list.key}`).setMinValues(0).setMaxValues(1).setPlaceholder(`Choose the ${list.role}`)));
@@ -245,21 +295,25 @@ async function handleComponent(interaction) {
     if (key === 'wallet' || key === 'walletLog') {
       // the panel goes to the new channel right away (the old one is removed: never two panels)
       await interaction.deferUpdate();
-      const warn = key === 'walletLog' ? require('../wallets').publicLogWarning(interaction.guild, channel) : '';
+      const warnFn = key === 'walletLog' ? walletFn('publicLogWarning') : null;
+      const warn = warnFn ? warnFn(interaction.guild, channel) || '' : '';
       const w = await walletPanels(interaction);
       return interaction.editReply(await panel(interaction.guild, `✅ ${labelOf(key)} is now <#${id}>.${warn}${w ? `\n${w}` : ''}`));
     }
     return show(`✅ ${labelOf(key)} is now <#${id}>.`);
   }
   if (kind === 'wrole') {
-    const list = WALLET_LISTS.find((l) => l.key === key);
+    const list = walletLists().find((l) => l.key === key);
     if (!list) return show();
     if (!plans.hasFeature(guildId, 'wallets')) return show(plans.lockedText(true));
+    const setListRole = walletFn('setListRole');
+    if (!setListRole) return show('⚠️ The wallet list role cannot be saved: src/wallets.js on the server is outdated (upload it again). Nothing was changed.');
     await interaction.deferUpdate();
     const id = interaction.values[0] || '';
-    const res = await require('../wallets').setListRole(guildId, list.key, id || null, { managed: !!(id && interaction.roles?.get?.(id)?.managed) });
+    const res = await setListRole(guildId, list.key, id || null, { managed: !!(id && interaction.roles?.get?.(id)?.managed) });
     if (res.error) return interaction.editReply(await panel(interaction.guild, `⚠️ ${res.error}`));
-    await require('../wallets').adminLog(interaction.client, guildId, '💼 Wallet list role set', [`**${list.label}**: ${id ? `<@&${id}>` : 'none (list removed)'} by <@${interaction.user.id}> (/setup)`]);
+    const adminLog = walletFn('adminLog');
+    if (adminLog) await adminLog(interaction.client, guildId, '💼 Wallet list role set', [`**${list.label}**: ${id ? `<@&${id}>` : 'none (list removed)'} by <@${interaction.user.id}> (/setup)`]);
     const w = await walletPanels(interaction);
     return interaction.editReply(await panel(interaction.guild, `✅ ${list.role}: ${id ? `<@&${id}>` : '*none* (the ' + list.label + ' button is removed from the panel)'}.${w ? `\n${w}` : ''}`));
   }

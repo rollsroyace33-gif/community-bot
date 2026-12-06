@@ -31,6 +31,7 @@ const guilds = require('../guilds');
 const plans = require('../plans');
 const learn = require('../learn');
 const automod = require('../automod');
+const claims = require('../claims');
 
 // keys include the server, so the same member is tracked separately in every server
 const lastMsgTime = new Map(); // `${guildId}:${userId}` -> timestamp
@@ -90,6 +91,11 @@ async function handlePoints(message) {
 
 module.exports = async function onMessageCreate(message) {
   try {
+    // one message = handled once (control orders, replies, points, X drops, auto mod...): when two copies of the bot
+    // run (deploy overlap), the second one skips it silently. Messages of bots are not claimed (only learned from).
+    if (message.guild && !message.author.bot && !(await claims.claim(`msg:${message.id}`, { kind: 'message', guildId: message.guild.id }))) {
+      return skip(message, 'handled by another copy of the bot');
+    }
     // knowledge source channels (other servers only, never HΛVØCZ): official posts are often made by bots
     // or webhooks, so this runs before the bot check. It does nothing in any other channel.
     if (message.guild) learn.onMessage(message);

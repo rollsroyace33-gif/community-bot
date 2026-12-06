@@ -2,6 +2,7 @@ const { MessageFlags, PermissionFlagsBits } = require('discord.js');
 const marketplace = require('../marketplace');
 const rumble = require('../tasks/rumbleRoyale');
 const plans = require('../plans');
+const claims = require('../claims');
 
 const EPHEMERAL = MessageFlags.Ephemeral;
 
@@ -33,6 +34,9 @@ module.exports = async function onInteractionCreate(interaction) {
     }
     return;
   }
+
+  // one interaction = handled once: when two copies of the bot run (deploy overlap), the second one skips silently
+  if (!(await claims.claim(`int:${interaction.id}`, { kind: 'interaction', guildId: interaction.guildId }))) return;
 
   try {
     if (interaction.isChatInputCommand()) {

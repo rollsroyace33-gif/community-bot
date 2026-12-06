@@ -18,6 +18,7 @@ const supabase = require('./db');
 const guilds = require('./guilds');
 const plans = require('./plans');
 const { getTextChannel } = require('./utils');
+const claims = require('./claims');
 
 const P = PermissionFlagsBits;
 const MIN = 60 * 1000;
@@ -488,7 +489,11 @@ async function finish(client, id, { by = null, guildId = null } = {}) {
   if (busy.has(id)) return { error: 'This raffle is being drawn right now.' };
   busy.add(id);
   let r = null;
+  let leased = false;
   try {
+    // only ONE copy of the bot may draw it (Render runs two during a deploy): a 5-minute lease in the database
+    if (!(await claims.claim(`raffle-end:${id}`, { kind: 'raffle-end', leaseSec: 300 }))) return { error: 'This raffle is being drawn right now.' };
+    leased = true;
     r = await getRow(id);
     if (!r || (guildId && String(r.guild_id) !== String(guildId))) return { error: 'I cannot find that raffle in this server.' };
     if (r.status === 'cancelled') return { error: `Raffle #${id} was cancelled.` };
@@ -533,6 +538,7 @@ async function finish(client, id, { by = null, guildId = null } = {}) {
     return { error: `Something went wrong while ending raffle #${id}${tableHint(err)}. I will try again in a moment.` };
   } finally {
     busy.delete(id);
+    if (leased) await claims.release(`raffle-end:${id}`);
   }
 }
 

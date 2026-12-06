@@ -92,7 +92,15 @@ module.exports = {
     } catch {}
     if (!s.isHome) embed.addFields({ name: 'AI calls today', value: `${row?.ai_calls_today ?? 0} of ${config.defaultDailyAiLimit}`, inline: true });
     if (!s.isHome && !p.premium && config.supportContact) embed.addFields({ name: 'Unlock premium', value: config.supportContact.slice(0, 1000) });
-    embed.setFooter({ text: `build: ${require('../build').BUILD}` }); // which upload is live
+    // which upload is live + an outdated file left on the server + duplicate protection (src/claims.js)
+    let extra = '';
+    try {
+      const stale = require('../buildCheck').staleFiles().map((x) => x.file);
+      if (stale.length) extra += ` · ⚠️ outdated: ${stale.join(', ')}`;
+      const c = require('../claims').status();
+      extra += c.protection ? '' : ' · duplicate protection off (run migration_event_claims.sql)';
+    } catch {}
+    embed.setFooter({ text: `build: ${require('../build').BUILD}${extra}`.slice(0, 2000) });
     return interaction.reply({ embeds: [embed], allowedMentions: { parse: [] }, ...eph });
   },
 };

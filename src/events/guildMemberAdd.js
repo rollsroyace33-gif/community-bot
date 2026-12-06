@@ -1,6 +1,7 @@
 const personality = require('../personality');
 const { getTextChannel } = require('../utils');
 const guilds = require('../guilds');
+const claims = require('../claims');
 
 // Needs the GuildMembers intent (index.js) AND "Server Members Intent" ON in the Developer Portal.
 //
@@ -48,6 +49,8 @@ module.exports = async function onGuildMemberAdd(member) {
     const guildId = String(member.guild.id);
     if (member.user.bot || !welcomeChannelId(guildId)) return;
     if (!guilds.settings(guildId).known) return; // a server the bot has no row for
+    // one join = one welcome, also when two copies of the bot run (deploy overlap)
+    if (!(await claims.claim(`join:${guildId}:${member.id}:${member.joinedTimestamp || ''}`, { kind: 'welcome', guildId }))) return;
 
     const now = Date.now();
     for (const [k, t] of welcomed) if (now - t > REWELCOME_MS) welcomed.delete(k); // keep the map small

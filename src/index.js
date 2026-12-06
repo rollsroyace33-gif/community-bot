@@ -97,14 +97,35 @@ client.on(Events.Debug, (m) => {
 // ---------------- ready: everything that talks to the network runs AFTER login ----------------
 client.once(Events.ClientReady, async (c) => {
   ready = true;
+  const readyAt = Date.now();
   console.log(`[startup] step: READY, logged in as ${c.user.tag} (${c.user.id}), in ${c.guilds.cache.size} guild(s)`);
   console.log(`Logged in as ${c.user.tag} build: ${require('./build').BUILD}`);
+  // an old file left on the server (an upload that did not replace it) is named here, instead of crashing later
+  const stale = require('./buildCheck').staleFiles();
+  if (stale.length) console.error(`[startup] OUTDATED FILE(S) on the server, upload them again: ${stale.map((x) => `${x.file} (missing: ${x.missing.join(', ')})`).join(' · ')}`);
+  else step('file check: every checked file is the current version');
 
   // ---- multi-server: load every server's row BEFORE anything reads settings (HΛVØCZ works from .env
-  // even if this fails), make sure every server the bot is in has a row, import knowledge.md once
+  // even if this fails)
   const guilds = require('./guilds');
   const loaded = await withTimeout('guilds load (Supabase)', () => guilds.load(), null);
   step(loaded === null ? 'guilds NOT loaded (see error above): only the home server will work' : `guilds loaded: ${loaded} server row(s)`);
+
+  // ---- only ONE copy of the bot is active (Render runs two during a deploy): this copy waits in standby until the
+  // other one stops, then everything below runs. Without the event_claims SQL it is active at once (as before).
+  await require('./claims').startLeadership(() => startActive(c, { loaded, readyAt }));
+});
+
+// everything that acts: runs once, when this copy becomes the active one
+async function startActive(c, { loaded, readyAt }) {
+  const guilds = require('./guilds');
+  if (Date.now() - readyAt > 5000) {
+    // this copy waited in standby: the other copy may have changed settings meanwhile, so read them again
+    const again = await withTimeout('guilds reload (Supabase)', () => guilds.load(), null);
+    if (again !== null) loaded = again;
+    step(`guilds reloaded after standby: ${again === null ? 'failed, using the rows read at login' : `${again} server row(s)`}`);
+  }
+  // make sure every server the bot is in has a row, import knowledge.md once
   if (loaded !== null) {
     for (const guild of c.guilds.cache.values()) {
       try {
@@ -222,16 +243,18 @@ client.once(Events.ClientReady, async (c) => {
   }
   await Promise.allSettled(jobs);
   step('all post-login startup steps finished');
-});
+}
 
 step('registering event handlers...');
-client.on(Events.MessageCreate, require('./events/messageCreate'));
-client.on(Events.MessageReactionAdd, require('./events/reactionAdd'));
-client.on(Events.InteractionCreate, require('./events/interactionCreate'));
-client.on(Events.GuildMemberAdd, require('./events/guildMemberAdd'));
-client.on(Events.GuildCreate, require('./events/guildCreate')); // added to a server: row + trial + automatic setup
-client.on(Events.GuildDelete, require('./events/guildDelete')); // removed: the row is kept, only marked
-client.on(Events.ChannelDelete, (channel) => require('./setup').onChannelDelete(channel)); // a configured channel was deleted
+// a copy in standby (deploy overlap) ignores every event; the active copy also claims each one (src/claims.js)
+const { whenActive } = require('./claims');
+client.on(Events.MessageCreate, whenActive(require('./events/messageCreate')));
+client.on(Events.MessageReactionAdd, whenActive(require('./events/reactionAdd')));
+client.on(Events.InteractionCreate, whenActive(require('./events/interactionCreate')));
+client.on(Events.GuildMemberAdd, whenActive(require('./events/guildMemberAdd')));
+client.on(Events.GuildCreate, whenActive(require('./events/guildCreate'))); // added to a server: row + trial + automatic setup
+client.on(Events.GuildDelete, whenActive(require('./events/guildDelete'))); // removed: the row is kept, only marked
+client.on(Events.ChannelDelete, whenActive((channel) => require('./setup').onChannelDelete(channel))); // a configured channel was deleted
 step('event handlers registered');
 
 // tiny web server so Render (Web Service) sees an open port + uptime pings work.
@@ -255,6 +278,12 @@ async function shutdown(signal) {
   shuttingDown = true;
   console.log(`${signal} received, shutting down...`);
   setTimeout(() => process.exit(0), 10000).unref(); // never hang past Render's grace period
+  // FIRST: log out of Discord at once (no event is handled by this copy any more), then hand the active role to
+  // the new copy (it takes over within ~2 s)
+  const loggedOut = Promise.resolve()
+    .then(() => client.destroy())
+    .catch((e) => console.error('Discord disconnect:', e.message));
+  const handedOver = require('./claims').stop().catch((e) => console.error('hand over:', e.message));
   stopTaskScheduler();
   stopScheduler();
   require('./jobs/expiry').stop();
@@ -263,11 +292,7 @@ async function shutdown(signal) {
   require('./solRadar').stopTimer(); // posted updates are remembered in the database: nothing is posted twice
   require('./nftRadar').stopTimer(); // runs and approval requests are in the database: nothing is repeated
   server.close();
-  try {
-    await client.destroy();
-  } catch (e) {
-    console.error('Discord disconnect:', e.message);
-  }
+  await Promise.allSettled([loggedOut, handedOver]);
   process.exit(0);
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'));

@@ -20,6 +20,7 @@ const guilds = require('./guilds');
 const plans = require('./plans');
 const points = require('./points');
 const { getTextChannel } = require('./utils');
+const claims = require('./claims');
 
 const P = PermissionFlagsBits;
 const MIN = 60 * 1000;
@@ -470,7 +471,11 @@ const busy = new Set(); // giveaway ids being finished right now in this process
 async function finish(client, id, { by = null } = {}) {
   if (busy.has(id)) return { error: 'This giveaway is being ended right now.' };
   busy.add(id);
+  let leased = false;
   try {
+    // only ONE copy of the bot may end it (Render runs two during a deploy): a 5-minute lease in the database
+    if (!(await claims.claim(`giveaway-end:${id}`, { kind: 'giveaway-end', leaseSec: 300 }))) return { error: 'This giveaway is being ended right now.' };
+    leased = true;
     let g = await getRow(id);
     if (!g) return { error: 'I cannot find that giveaway.' };
     if (g.status === 'cancelled') return { error: `Giveaway #${id} was cancelled.` };
@@ -520,6 +525,7 @@ async function finish(client, id, { by = null } = {}) {
     return { error: `Something went wrong while ending giveaway #${id}${tableHint(err)}. I will try again in a moment.` };
   } finally {
     busy.delete(id);
+    if (leased) await claims.release(`giveaway-end:${id}`);
   }
 }
 
