@@ -43,6 +43,9 @@ module.exports = {
     nftRadar: (process.env.NFT_RADAR_CHANNEL_ID || '').trim(),
     solRadar: (process.env.SOL_RADAR_CHANNEL_ID || '').trim(),
     assistant: (process.env.VEXO_ASSISTANT_CHANNEL_ID || '').trim(), // "get-vexo-assistant": members request Personal Vexo here
+    // HΛVØCZ's wallet submission channels (optional .env fallback; /setup wins). Empty + not chosen = /wallet says "not set".
+    wallet: (process.env.WALLET_CHANNEL_ID || '').trim(), // the "Submit Wallet" panel
+    walletLog: (process.env.WALLET_LOG_CHANNEL_ID || '').trim(), // one line per submit / update (keep it private)
   },
 
   // Discord user ID of remo.sol (Vexo's creator). Answers "who made you" and can give orders in the control channel.
@@ -193,5 +196,6 @@ module.exports = {
     solRadar: 'premium', // SOL Radar: 4 to 5 SOL market updates a day in the SOL Radar channel
     nftRadar: 'premium', // NFT Radar: researched upcoming Solana mints, posted only after admin approval
     raffle: 'premium', // points raffles (/raffle): members buy tickets with this server's points (same plan as points)
+    wallets: 'premium', // wallet submissions (/wallet): role-based WL / OG lists, CSV export
   },
 };

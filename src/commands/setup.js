@@ -33,8 +33,10 @@ const CHANNEL_KEYS = {
   welcome: 'Welcome channel (new members)',
   ask: 'Ask channel (Q&A)',
   assistant: 'Get Vexo Assistant channel (members request Personal Vexo)',
+  wallet: 'Wallet submit channel (the Submit Wallet panel)',
+  walletLog: 'Wallet log channel (keep PRIVATE: shows wallet addresses)',
 };
-const SHORT = { control: 'Control', logs: 'Logs', marketplace: 'Marketplace', rumble: 'Rumble', games: 'Number guess', xDrop: 'X posts', giveaway: 'Giveaways', raffle: 'Raffle', nftRadar: 'NFT Radar', solRadar: 'SOL Radar', welcome: 'Welcome', ask: 'Ask (Q&A)', assistant: 'Get Vexo Assistant' };
+const SHORT = { control: 'Control', logs: 'Logs', marketplace: 'Marketplace', rumble: 'Rumble', games: 'Number guess', xDrop: 'X posts', giveaway: 'Giveaways', raffle: 'Raffle', nftRadar: 'NFT Radar', solRadar: 'SOL Radar', welcome: 'Welcome', ask: 'Ask (Q&A)', assistant: 'Get Vexo Assistant', wallet: 'Wallet submit', walletLog: 'Wallet log' };
 // saved key -> the settings.channels key the features read
 const FEATURE_OF = { games: 'general' };
 
@@ -93,7 +95,7 @@ async function panel(guild, note = '') {
   const home = guilds.isHome(guildId);
   const missing = home && guild ? await setup.missingHome(guild) : [];
   const homeNote = home
-    ? `\nHome server: a value chosen here is used instead of the .env value; anything not chosen keeps its .env value. ${missing.length ? `Missing: ${missing.map((k) => `**${SHORT[k]}**`).join(', ')} (press **Create missing channels**).` : 'SOL Radar, NFT Radar and Giveaways all have a channel.'}`
+    ? `\nHome server: a value chosen here is used instead of the .env value; anything not chosen keeps its .env value. ${missing.length ? `Missing: ${missing.map((k) => `**${SHORT[k]}**`).join(', ')} (press **Create missing channels**).` : 'SOL Radar, NFT Radar, Giveaways, Wallet submit and Wallet log all have a channel.'}`
     : '';
   return {
     content: `${BUILD_LINE}\n${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
@@ -153,7 +155,8 @@ async function handleComponent(interaction) {
       const k = pick.slice(3);
       const picker = new ChannelSelectMenuBuilder().setCustomId(`setup:ch:${k}`).setChannelTypes(ChannelType.GuildText).setPlaceholder('Choose a channel');
       if (home) picker.setMinValues(0).setMaxValues(1); // HΛVØCZ: choose none = use the .env value again
-      return withMenu(`Choose the channel to use as: **${labelOf(k)}**${home ? '\n(Choose none to go back to the .env value.)' : ''}`, new ActionRowBuilder().addComponents(picker));
+      const walletNote = k === 'walletLog' ? '\n⚠️ Every wallet submission is posted there. A **public** channel exposes members\' wallet addresses: pick a private staff channel. Not set = the private logs channel is used. Full or shortened addresses: `/wallet logmode`.' : '';
+      return withMenu(`Choose the channel to use as: **${labelOf(k)}**${walletNote}${home ? '\n(Choose none to go back to the .env value.)' : ''}`, new ActionRowBuilder().addComponents(picker));
     }
     if (pick === 'role') return withMenu('Choose the role I ping when a game opens (choose none to ping nobody).', new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId('setup:role').setMinValues(0).setMaxValues(1).setPlaceholder('Choose a role')));
     if (pick === 'sources') return withMenu(`Choose the channels I should learn from (announcements, roadmap, lore, rules, FAQ...). I read their history once and keep learning from new posts. I never learn from normal chat channels unless you pick them here.${home ? ' In this server they are learned into a separate sheet: knowledge.md and the facts the boss taught are never changed.' : ''}`, new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder().setCustomId('setup:sources').setChannelTypes(...textTypes).setMinValues(0).setMaxValues(10).setPlaceholder('Choose up to 10 channels')));
@@ -196,6 +199,7 @@ async function handleComponent(interaction) {
     }
     await guilds.patchSettings(guildId, { channels: { [key]: id } });
     if (key === 'marketplace' && plans.hasFeature(guildId, 'marketplace')) await require('../marketplace').ensureHeader(interaction.client, guildId).catch(() => {});
+    if (key === 'walletLog') return show(`✅ ${labelOf(key)} is now <#${id}>.${require('../wallets').publicLogWarning(interaction.guild, channel)}`);
     return show(`✅ ${labelOf(key)} is now <#${id}>.`);
   }
   if (kind === 'role') {

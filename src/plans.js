@@ -93,6 +93,7 @@ const COMMAND_FEATURES = {
   solradar: 'solRadar',
   nftradar: 'nftRadar',
   raffle: 'raffle',
+  wallet: 'wallets',
 };
 // buttons / menus by the start of their customId
 function componentFeature(customId) {
@@ -102,6 +103,7 @@ function componentFeature(customId) {
   if (id.startsWith('gw:')) return 'giveaway';
   if (id.startsWith('nftr:')) return 'nftRadar';
   if (id.startsWith('rf:')) return 'raffle';
+  if (id.startsWith('wl:')) return 'wallets';
   if (id.startsWith('shop:') || id === 'mypoints' || /^(redeem|ticket|deliver):/.test(id)) return 'marketplace';
   return null;
 }
@@ -119,6 +121,7 @@ const FEATURE_NAMES = {
   solRadar: 'SOL Radar (daily SOL market updates)',
   nftRadar: 'NFT Radar (upcoming Solana mints, admin approval)',
   raffle: 'Points raffles (/raffle)',
+  wallets: 'Wallet submissions (/wallet)',
 };
 
 // short text for a locked feature: admins learn how to unlock it, members just that it is off

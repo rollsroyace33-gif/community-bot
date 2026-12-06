@@ -41,6 +41,9 @@ const KEYS = {
   solRadar: { name: '📈・sol-radar', aliases: ['sol-radar'], anywhere: true, readOnly: true, topic: 'SOL Radar: daily SOL market updates in simple words. Not financial advice.' },
   // only in servers where Personal Vexo is switched on (guilds.settings().personalVexo)
   assistant: { name: '🤖・get-vexo-assistant', aliases: ['get-vexo-assistant'], anywhere: true, readOnly: true, flag: 'personalVexo', topic: 'Request your own Personal Vexo assistant here.' },
+  // wallet submissions (src/wallets.js): the panel channel (members only press the button) and a PRIVATE log channel
+  wallet: { name: 'wallet-submit', aliases: ['submit-wallet', 'wallet-submission'], anywhere: true, readOnly: true, topic: 'Press "Submit Wallet" to submit your public Solana wallet address. Never share your seed phrase or private key.' },
+  walletLog: { name: 'wallet-log', aliases: ['wallet-logs'], anywhere: true, private: true, topic: 'Private: wallet submissions (shows wallet addresses). Admins and the bot only.' },
 };
 // Raise this number whenever a channel is added to KEYS. A server whose saved number is lower gets the new
 // channels ONCE at the next bot start (upgradeExisting below), without its admin having to run /setup.
@@ -241,8 +244,8 @@ async function upgradeExisting(client) {
 
 // ---------------------------------------------------------------- HΛVØCZ: "Create missing channels" (button only)
 // Never called automatically (not on startup, not on join): only when an admin presses the button in /setup.
-// the three channels the button may create in HΛVØCZ (same names and category as in customer servers)
-const HOME_CREATE_KEYS = ['solRadar', 'nftRadar', 'giveaway'];
+// the channels the button may create in HΛVØCZ (same names and category as in customer servers)
+const HOME_CREATE_KEYS = ['solRadar', 'nftRadar', 'giveaway', 'wallet', 'walletLog'];
 // the channel a key uses in HΛVØCZ now (/setup, else .env)
 const homeCurrent = (key) => guilds.getFeatureChannel(guilds.homeId(), key);
 // keys whose channel is not set (neither /setup nor .env) or no longer exists. Fills the channel cache first.

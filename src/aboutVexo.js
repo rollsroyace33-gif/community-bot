@@ -21,6 +21,7 @@ const FEATURE_LINES = {
   solRadar: 'SOL Radar: 4 to 5 simple SOL market updates a day in the SOL Radar channel (/solradar)',
   nftRadar: 'NFT Radar: researched upcoming Solana NFT mints, posted only after an admin presses Approve (/nftradar)',
   raffle: 'Points raffles: admins host a raffle with /raffle, members buy tickets with their server points, winners drawn at random (more tickets = better odds), the host sends the prize',
+  wallets: 'Wallet submissions: members with the right role (OG, WL, Public...) press Submit Wallet to save their public Solana address for the mint list; admins open / close it and export a CSV with /wallet. Never share a seed phrase or private key',
 };
 
 // planned work, in the agreed order (VEXO_UPGRADE_PROGRESS.md "Phases" 5-15). Not built yet, no dates.
@@ -48,7 +49,7 @@ function block() {
     'Premium features (paid plan or free trial):',
     ...premium.map(line),
     `Plans: every new server gets a ${config.trialDays}-day free trial with all premium features (one trial per server, ever). After the trial the server is on the free plan until premium is activated${config.supportContact ? ` (${config.supportContact})` : ''}.`,
-    'Setup: when Vexo joins a server it sets itself up and creates its channels (vexo-control, vexo-logs, marketplace, rumble, x-posts, giveaways, raffle, nft-radar, sol-radar).',
+    'Setup: when Vexo joins a server it sets itself up and creates its channels (vexo-control, vexo-logs, marketplace, rumble, x-posts, giveaways, raffle, nft-radar, sol-radar, wallet-submit, wallet-log).',
     'Commands: /setup (admins: choose channels, game ping role, knowledge source channels, boss, ticket text), /status (plan, days left, features, channels), /help (what Vexo can do in this server).',
     'Planned next (in development, no dates announced, plans may change):',
     ...PLANNED.map((p) => `  - ${p}`),

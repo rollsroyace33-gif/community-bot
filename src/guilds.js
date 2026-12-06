@@ -53,6 +53,8 @@ const HOME_CHANNEL_KEYS = {
   welcome: 'welcome',
   ask: 'ask',
   assistant: 'assistant', // get-vexo-assistant (VEXO_ASSISTANT_CHANNEL_ID)
+  wallet: 'wallet', // wallet submit panel (WALLET_CHANNEL_ID)
+  walletLog: 'walletLog', // wallet submission log (WALLET_LOG_CHANNEL_ID)
 };
 // the HΛVØCZ channels from .env alone
 function homeEnvChannels() {
@@ -138,6 +140,8 @@ function otherSettings(id) {
       solRadar: ch.solRadar || '', // auto setup creates "📈・sol-radar"
       assistant: s.personalVexo === true ? ch.assistant || '' : '', // "🤖・get-vexo-assistant", only where Personal Vexo is on
       logs: ch.logs || '',
+      wallet: ch.wallet || '', // wallet submit panel (auto setup creates "wallet-submit")
+      walletLog: ch.walletLog || '', // wallet submission log (auto setup creates a private "wallet-log")
     },
     bossUserId: String(row?.boss_user_id || '').trim(),
     staffRoleIds: Array.isArray(s.staffRoleIds) ? s.staffRoleIds.map(String) : [],

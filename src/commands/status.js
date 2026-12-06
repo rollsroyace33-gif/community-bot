@@ -55,6 +55,8 @@ module.exports = {
       `X posts: ${ch(f('xDrop'))}${f('xDrop') ? ` (${config.xDrop.points} points per X post link)` : ''}${from('xDrop')}`,
       `Giveaways: ${ch(f('giveaway'))}${from('giveaway')}`,
       `Raffle: ${ch(f('raffle'))}${f('raffle') ? (plans.hasFeature(interaction, 'raffle') ? ' (available)' : ' (locked: premium)') : ' (run /setup)'}${from('raffle')}`,
+      `Wallet submit: ${ch(f('wallet'))}${f('wallet') ? (plans.hasFeature(interaction, 'wallets') ? ' (available)' : ' (locked: premium)') : ' (run /setup)'}${from('wallet')}`,
+      `Wallet log: ${f('walletLog') ? `${ch(f('walletLog'))}${from('walletLog')}` : f('logs') ? 'not set (uses the logs channel)' : 'not set'}`,
       `NFT Radar: ${ch(f('nftRadar'))}${f('nftRadar') ? ` (${require('../nftRadar').blocker(s.guildId) ? 'not running, see /nftradar status' : 'on, posts after approval'})` : ''}${from('nftRadar')}`,
       `SOL Radar: ${ch(f('solRadar'))}${f('solRadar') ? ` (${solRadarNote})` : ''}${from('solRadar')}`,
       `Welcome: ${ch(f('welcome'))}${from('welcome')}`,
