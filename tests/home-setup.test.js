@@ -187,7 +187,7 @@ async function resetHome(settings = {}) {
     const boss = slash(REMO, { manage: false }); // the boss without Manage Server
     await setupCmd.execute(boss);
     const t = text(boss);
-    assert.ok(t.startsWith('-# build: unprompted-qa-fix-v2\n'), 'the build marker is the first line of /setup');
+    assert.ok(t.startsWith('-# build: wallet-v2\n'), 'the build marker is the first line of /setup');
     assert.match(t, /\*\*Vexo setup\*\*/);
     assert.ok(!/nothing to set\s+up/i.test(t), 'the old home-server refusal is gone');
     assert.match(t, /Control: <#home-ctl> \(\.env\)/);
@@ -199,7 +199,7 @@ async function resetHome(settings = {}) {
     for (const k of ['ch:control', 'ch:logs', 'ch:marketplace', 'ch:rumble', 'ch:games', 'ch:xDrop', 'ch:giveaway', 'ch:nftRadar', 'ch:solRadar', 'ch:welcome', 'ch:ask', 'role', 'sources', 'boss', 'ticket']) assert.ok(values.includes(k), `menu has ${k}`);
     const button = boss.out.at(-1).components[1].toJSON().components[0];
     assert.equal(button.custom_id, 'setup:createhome');
-    assert.equal(button.label, 'Create missing channels (3)');
+    assert.equal(button.label, 'Create missing channels (5)');
   });
 
   await test('choosing a channel: /setup wins over .env, untouched channels keep .env; "choose none" goes back to .env', async () => {
@@ -229,12 +229,12 @@ async function resetHome(settings = {}) {
     assert.equal(s.channels.general, 'home-other');
   });
 
-  await test('"Create missing channels": only sol-radar, nft-radar, giveaways; existing names reused and untouched; never twice; links in the reply', async () => {
+  await test('"Create missing channels": only sol-radar, nft-radar, giveaways, wallet-submit, wallet-log; existing names reused and untouched; never twice; links in the reply', async () => {
     await resetHome();
     const existing = homeGuild.add({ name: 'sol-radar', topic: 'my own topic' }); // an existing plain-named channel: reused, not duplicated
     const it = comp('setup:createhome');
     await setupCmd.handleComponent(it);
-    assert.deepEqual(homeGuild.created.sort(), ['Vexo', 'giveaways', '📡・nft-radar'].sort());
+    assert.deepEqual(homeGuild.created.sort(), ['Vexo', 'giveaways', '📡・nft-radar', 'wallet-submit', 'wallet-log'].sort());
     const s = guilds.settings(HOME);
     assert.match(text(it), new RegExp(`Created: .*NFT Radar <#${s.channels.nftRadar}>.*Giveaways <#${s.channels.giveaway}>`));
     assert.match(text(it), new RegExp(`Found and now using: SOL Radar <#${existing.id}>`));
@@ -246,7 +246,7 @@ async function resetHome(settings = {}) {
     assert.match(text(it), /all have a channel/);
     const again = comp('setup:createhome');
     await setupCmd.handleComponent(again);
-    assert.equal(homeGuild.created.length, 3, 'pressing again creates nothing');
+    assert.equal(homeGuild.created.length, 5, 'pressing again creates nothing');
     const nft = [...homeGuild.channels.cache.values()].find((c) => c.name === '📡・nft-radar');
     assert.ok(nft.overwrites.some((o) => o.id === HOME && o.deny?.includes(P.SendMessages)), 'radar channel is read-only for members');
   });
@@ -391,7 +391,7 @@ async function resetHome(settings = {}) {
     assert.match(t, /Welcome: <#home-welcome> · from \.env/);
     assert.match(t, /X posts: not set/);
     assert.match(t, /Logs: <#home-logs> · from \.env \(LOGS_CHANNEL_ID\)/);
-    assert.equal(it.out[0].embeds[0].toJSON().footer.text, 'build: unprompted-qa-fix-v2', 'the build marker is at the bottom of /status');
+    assert.equal(it.out[0].embeds[0].toJSON().footer.text, 'build: wallet-v2', 'the build marker is at the bottom of /status');
     assert.match(t, /NFT Radar: not set/);
   });
 
@@ -423,7 +423,7 @@ async function resetHome(settings = {}) {
     g.client = client;
     const it = slash(ADMIN, { guild: g });
     await setupCmd.execute(it);
-    assert.ok(text(it).startsWith('-# build: unprompted-qa-fix-v2\n'));
+    assert.ok(text(it).startsWith('-# build: wallet-v2\n'));
     assert.match(text(it), /\*\*Vexo setup\*\*/);
     assert.ok(g.created.includes('vexo-control') && g.created.includes('📈・sol-radar'));
     // identical options (Get Vexo Assistant only where Personal Vexo is on: on in HΛVØCZ, off in this server)

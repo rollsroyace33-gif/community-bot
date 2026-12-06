@@ -199,6 +199,12 @@ client.once(Events.ClientReady, async (c) => {
       }
     })(),
     (async () => {
+      // wallet submissions: each server's wallet panel + admin panel still exist (a deleted one is posted again, never twice)
+      step('wallet panels check...');
+      const w = await withTimeout('wallet panels check', () => require('./wallets').startupPanels(client), null, 60000);
+      step(w ? `wallet panels: ${w.checked} server(s) checked, ${w.posted} panel(s) posted again, ${w.failed} failed` : 'wallet panels check did not finish (see above)');
+    })(),
+    (async () => {
       step('loading knowledge (Supabase)...');
       const f = await withTimeout('knowledge load (Supabase)', () => require('./knowledge').loadFacts(), null);
       step(f ? `knowledge loaded: ${f.length} taught fact(s)` : 'knowledge NOT loaded (see error above)');

@@ -196,7 +196,7 @@ async function freshServer(id, opts) {
     const madeBefore = g.created.length;
     const second = await setup.ensureChannels(g);
     assert.equal(second.error, null);
-    assert.deepEqual(g.created.slice(madeBefore), [SOL]); // only the missing one
+    assert.deepEqual(g.created.slice(madeBefore), [SOL, 'wallet-submit', 'wallet-log']); // only the missing ones (the failure stopped before the wallet channels)
     assert.equal(textNamed(g, NFT).length, 1);
     assert.equal(textNamed(g, SOL).length, 1);
   });

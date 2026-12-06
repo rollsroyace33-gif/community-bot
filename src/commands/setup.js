@@ -81,9 +81,32 @@ function menuRow(guildId) {
         { label: 'Role to ping for games', value: 'role' },
         { label: 'Knowledge source channels (announcements, roadmap, rules, FAQ...)', value: 'sources' },
         { label: 'Boss (the admin Vexo obeys in the control channel)', value: 'boss' },
-        { label: 'Ticket instructions (how winners and buyers claim prizes)', value: 'ticket' }
+        { label: 'Ticket instructions (how winners and buyers claim prizes)', value: 'ticket' },
+        ...WALLET_LISTS.map((l) => ({ label: `Wallet list role: ${l.role.replace(/ role$/, '')}`, value: `wrole:${l.key}` })),
+        { label: 'Post / refresh the wallet panels', value: 'wpanel' }
       )
   );
+}
+// wallet submissions: the three list roles (OG, WL, Free Mint Access) and the two panels (src/wallets.js)
+const WALLET_LISTS = require('../wallets').BUILTIN_LISTS;
+async function walletLine(guildId) {
+  const wallets = require('../wallets');
+  try {
+    const lists = wallets.listsOf(await wallets.listRoles(guildId));
+    const one = (b) => {
+      const l = lists.find((x) => x.key === b.key);
+      return `${b.label}: ${l ? l.roleIds.map((id) => `<@&${id}>`).join(', ') : '*not set*'}`;
+    };
+    const extra = lists.filter((l) => !WALLET_LISTS.some((b) => b.key === l.key));
+    return `Wallet list roles: ${WALLET_LISTS.map(one).join(' · ')}${extra.length ? ` · +${extra.length} more (/wallet roles list)` : ''}`;
+  } catch {
+    return 'Wallet list roles: *(wallet tables not ready: run the wallet SQL in Supabase)*';
+  }
+}
+// post / update both wallet panels -> a note for the setup message ('' when the feature is locked here)
+async function walletPanels(interaction) {
+  if (!plans.hasFeature(interaction.guildId, 'wallets')) return '';
+  return require('../wallets').panelNote(await require('../wallets').ensurePanels(interaction.client, interaction.guild));
 }
 const createRow = (missing) =>
   new ActionRowBuilder().addComponents(
@@ -98,7 +121,7 @@ async function panel(guild, note = '') {
     ? `\nHome server: a value chosen here is used instead of the .env value; anything not chosen keeps its .env value. ${missing.length ? `Missing: ${missing.map((k) => `**${SHORT[k]}**`).join(', ')} (press **Create missing channels**).` : 'SOL Radar, NFT Radar, Giveaways, Wallet submit and Wallet log all have a channel.'}`
     : '';
   return {
-    content: `${BUILD_LINE}\n${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
+    content: `${BUILD_LINE}\n${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}\n${await walletLine(guildId)}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
     components: home ? [menuRow(guildId), createRow(missing)] : [menuRow(guildId)],
     allowedMentions: { parse: [] },
   };
@@ -119,6 +142,11 @@ async function execute(interaction) {
       if (res.missing.length) note += `\n⚠️ Still missing permissions: **${res.missing.join(', ')}** (some features will not work until my role has them).`;
       if (res.created.includes('marketplace') && plans.hasFeature(interaction, 'marketplace')) {
         await require('../marketplace').ensureHeader(interaction.client, interaction.guildId).catch(() => {});
+      }
+      // a wallet channel was just created: its panels are posted right away
+      if (res.created.includes('wallet') || res.created.includes('walletLog')) {
+        const w = await walletPanels(interaction);
+        if (w) note += `\n${w}`;
       }
     }
   }
@@ -145,6 +173,10 @@ async function handleComponent(interaction) {
     else if (res.error) note = `⚠️ I could not create the channels: ${res.error}.`;
     else if (!res.created.length && !res.reused.length) note = '✅ Nothing was missing.';
     else note = [res.created.length && `✅ Created: ${res.created.map((k) => `${SHORT[k]} <#${res.ids[k]}>`).join(', ')}.`, res.reused.length && `♻️ Found and now using: ${res.reused.map((k) => `${SHORT[k]} <#${res.ids[k]}>`).join(', ')} (already existed, not duplicated or changed).`].filter(Boolean).join('\n');
+    if (res.ids?.wallet || res.ids?.walletLog) {
+      const w = await walletPanels(interaction); // the wallet channels are set now: post their panels
+      if (w) note += `\n${w}`;
+    }
     return interaction.editReply(await panel(interaction.guild, note));
   }
 
@@ -155,11 +187,22 @@ async function handleComponent(interaction) {
       const k = pick.slice(3);
       const picker = new ChannelSelectMenuBuilder().setCustomId(`setup:ch:${k}`).setChannelTypes(ChannelType.GuildText).setPlaceholder('Choose a channel');
       if (home) picker.setMinValues(0).setMaxValues(1); // HΛVØCZ: choose none = use the .env value again
-      const walletNote = k === 'walletLog' ? '\n⚠️ Every wallet submission is posted there. A **public** channel exposes members\' wallet addresses: pick a private staff channel. Not set = the private logs channel is used. Full or shortened addresses: `/wallet logmode`.' : '';
+      const walletNote = k === 'walletLog' ? '\n⚠️ Every wallet submission is posted there. A **public** channel exposes members\' wallet addresses: pick a private staff channel. The wallet admin panel (exports, open / close) is posted there too. Not set = the private logs channel is used. Full or shortened addresses: the **Log** button on the admin panel.' : k === 'wallet' ? '\nThe wallet panel (one Submit button per list) is posted there automatically.' : '';
       return withMenu(`Choose the channel to use as: **${labelOf(k)}**${walletNote}${home ? '\n(Choose none to go back to the .env value.)' : ''}`, new ActionRowBuilder().addComponents(picker));
     }
     if (pick === 'role') return withMenu('Choose the role I ping when a game opens (choose none to ping nobody).', new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId('setup:role').setMinValues(0).setMaxValues(1).setPlaceholder('Choose a role')));
     if (pick === 'sources') return withMenu(`Choose the channels I should learn from (announcements, roadmap, lore, rules, FAQ...). I read their history once and keep learning from new posts. I never learn from normal chat channels unless you pick them here.${home ? ' In this server they are learned into a separate sheet: knowledge.md and the facts the boss taught are never changed.' : ''}`, new ActionRowBuilder().addComponents(new ChannelSelectMenuBuilder().setCustomId('setup:sources').setChannelTypes(...textTypes).setMinValues(0).setMaxValues(10).setPlaceholder('Choose up to 10 channels')));
+    if (pick.startsWith('wrole:')) {
+      const list = WALLET_LISTS.find((l) => l.key === pick.slice(6));
+      if (!list) return show();
+      if (!plans.hasFeature(guildId, 'wallets')) return show(plans.lockedText(true));
+      return withMenu(`Choose the **${list.role}**: only members with this role can press **Submit ${list.label} Wallet** on the wallet panel. Choose none to remove the ${list.label} list from the panel.`, new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId(`setup:wrole:${list.key}`).setMinValues(0).setMaxValues(1).setPlaceholder(`Choose the ${list.role}`)));
+    }
+    if (pick === 'wpanel') {
+      if (!plans.hasFeature(guildId, 'wallets')) return show(plans.lockedText(true));
+      await interaction.deferUpdate();
+      return interaction.editReply(await panel(interaction.guild, (await walletPanels(interaction)) || 'Nothing to post.'));
+    }
     if (pick === 'boss') return withMenu('Choose the admin I call "boss" and obey in the control channel.', new ActionRowBuilder().addComponents(new UserSelectMenuBuilder().setCustomId('setup:boss').setPlaceholder('Choose a member')));
     if (pick === 'ticket') {
       const current = guilds.settings(guildId).ticketInstructions || guilds.DEFAULT_TICKET_TEXT;
@@ -199,8 +242,26 @@ async function handleComponent(interaction) {
     }
     await guilds.patchSettings(guildId, { channels: { [key]: id } });
     if (key === 'marketplace' && plans.hasFeature(guildId, 'marketplace')) await require('../marketplace').ensureHeader(interaction.client, guildId).catch(() => {});
-    if (key === 'walletLog') return show(`✅ ${labelOf(key)} is now <#${id}>.${require('../wallets').publicLogWarning(interaction.guild, channel)}`);
+    if (key === 'wallet' || key === 'walletLog') {
+      // the panel goes to the new channel right away (the old one is removed: never two panels)
+      await interaction.deferUpdate();
+      const warn = key === 'walletLog' ? require('../wallets').publicLogWarning(interaction.guild, channel) : '';
+      const w = await walletPanels(interaction);
+      return interaction.editReply(await panel(interaction.guild, `✅ ${labelOf(key)} is now <#${id}>.${warn}${w ? `\n${w}` : ''}`));
+    }
     return show(`✅ ${labelOf(key)} is now <#${id}>.`);
+  }
+  if (kind === 'wrole') {
+    const list = WALLET_LISTS.find((l) => l.key === key);
+    if (!list) return show();
+    if (!plans.hasFeature(guildId, 'wallets')) return show(plans.lockedText(true));
+    await interaction.deferUpdate();
+    const id = interaction.values[0] || '';
+    const res = await require('../wallets').setListRole(guildId, list.key, id || null, { managed: !!(id && interaction.roles?.get?.(id)?.managed) });
+    if (res.error) return interaction.editReply(await panel(interaction.guild, `⚠️ ${res.error}`));
+    await require('../wallets').adminLog(interaction.client, guildId, '💼 Wallet list role set', [`**${list.label}**: ${id ? `<@&${id}>` : 'none (list removed)'} by <@${interaction.user.id}> (/setup)`]);
+    const w = await walletPanels(interaction);
+    return interaction.editReply(await panel(interaction.guild, `✅ ${list.role}: ${id ? `<@&${id}>` : '*none* (the ' + list.label + ' button is removed from the panel)'}.${w ? `\n${w}` : ''}`));
   }
   if (kind === 'role') {
     const id = interaction.values[0] || '';
