@@ -312,6 +312,17 @@ async function rpc(method, params, url = cfg().rpcUrl) {
   }
 }
 const getTx = (signature) => rpc('getTransaction', [signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' }]);
+// the same, but also accepts the newer "version 1" transactions (seen on mainnet in December 2026; asking with
+// version 0 makes the RPC refuse them). Used by the sales feed. An RPC that does not know version 1 yet is asked
+// again with version 0.
+async function getTxAnyVersion(signature) {
+  try {
+    return await rpc('getTransaction', [signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 1, commitment: 'confirmed' }]);
+  } catch (err) {
+    if (!/maxSupportedTransactionVersion|invalid/i.test(err.message) || /version \(1\) is not supported/i.test(err.message)) throw err;
+    return getTx(signature);
+  }
+}
 
 // new transaction signatures of an address after `until`, OLDEST first
 async function newSignatures(address, until) {
@@ -516,55 +527,76 @@ async function membersOf(guildId, wallets) {
   }
 }
 
-// ---------------------------------------------------------------- logs channel (never the mint channel)
-const lastLog = new Map();
-let lastError = '';
-async function logProblem(client, kind, text) {
-  lastError = clean(text);
-  console.error(`[mintFeed] ${lastError}`);
-  if (Date.now() - (lastLog.get(kind) || 0) < LOG_EVERY_MS) return;
-  lastLog.set(kind, Date.now());
-  try {
-    const ch = await getTextChannel(client, guilds.logsChannelId(guilds.homeId()));
-    if (ch) await ch.send({ embeds: [new EmbedBuilder().setTitle('⛏️ Mint feed problem').setColor(0xe67e22).setDescription(`${lastError}\nI keep retrying by myself.`).setTimestamp()], allowedMentions: { parse: [] } });
-  } catch (err) {
-    console.error('[mintFeed] log:', err.message);
-  }
+// ---------------------------------------------------------------- logs channel (never the feed channel)
+// One problem logger per feed (the mint feed and the sales feed each have their own): every problem goes to the
+// console, and to the home logs channel at most every 30 minutes per kind of problem.
+function problemLog(tag, title) {
+  const lastLog = new Map();
+  const p = {
+    last: '', // the last problem ('' = everything works)
+    async log(client, kind, text) {
+      p.last = clean(text);
+      console.error(`[${tag}] ${p.last}`);
+      if (Date.now() - (lastLog.get(kind) || 0) < LOG_EVERY_MS) return;
+      lastLog.set(kind, Date.now());
+      try {
+        const ch = await getTextChannel(client, guilds.logsChannelId(guilds.homeId()));
+        if (ch) await ch.send({ embeds: [new EmbedBuilder().setTitle(title).setColor(0xe67e22).setDescription(`${p.last}\nI keep retrying by myself.`).setTimestamp()], allowedMentions: { parse: [] } });
+      } catch (err) {
+        console.error(`[${tag}] log:`, err.message);
+      }
+    },
+    reset() {
+      lastLog.clear();
+      p.last = '';
+    },
+  };
+  return p;
 }
+const problems = problemLog('mintFeed', '⛏️ Mint feed problem');
+const logProblem = problems.log;
 
-// ---------------------------------------------------------------- saved state (mint_feed_state)
-const TABLE = 'mint_feed_state';
-let tableMissing = false;
-const isMissing = (e) => ['42P01', 'PGRST205', 'PGRST204'].includes(e?.code) || /mint_feed_state/.test(e?.message || '');
-async function loadState(guildId) {
-  const { data, error } = await supabase.from(TABLE).select('*').eq('guild_id', guildId).maybeSingle();
-  if (error) {
-    if (isMissing(error)) {
-      if (!tableMissing) console.error('[mintFeed] table mint_feed_state is missing: run supabase/migration_mintfeed.sql. Until then the position is kept in memory only (a restart starts from now).');
-      tableMissing = true;
-      return null;
-    }
-    throw new Error(`mint_feed_state read: ${error.message}`);
-  }
-  tableMissing = false;
-  return data || null;
+// ---------------------------------------------------------------- saved state (one row per home server)
+// One store per feed table (mint_feed_state, sales_feed_state). Without the table (SQL not run yet) the feed keeps
+// working in memory only, with ONE console line.
+function stateStore(table, tag, migration, toRow) {
+  const isMissing = (e) => ['42P01', 'PGRST205', 'PGRST204'].includes(e?.code) || new RegExp(table).test(e?.message || '');
+  const s = {
+    missing: false,
+    async load(guildId) {
+      const { data, error } = await supabase.from(table).select('*').eq('guild_id', guildId).maybeSingle();
+      if (error) {
+        if (isMissing(error)) {
+          if (!s.missing) console.error(`[${tag}] table ${table} is missing: run supabase/${migration}. Until then the position is kept in memory only (a restart starts from now).`);
+          s.missing = true;
+          return null;
+        }
+        throw new Error(`${table} read: ${error.message}`);
+      }
+      s.missing = false;
+      return data || null;
+    },
+    async save(st) {
+      if (s.missing) return false;
+      try {
+        const { error } = await supabase.from(table).upsert({ ...toRow(st), updated_at: new Date().toISOString() }, { onConflict: 'guild_id' });
+        if (error) {
+          if (isMissing(error)) s.missing = true;
+          console.error(`[${tag}] save: ${error.message}`);
+          return false;
+        }
+        return true;
+      } catch (err) {
+        console.error(`[${tag}] save: ${err.message}`);
+        return false;
+      }
+    },
+  };
+  return s;
 }
-async function saveState(st) {
-  if (tableMissing) return false;
-  try {
-    const row = { guild_id: st.guild_id, watch_address: st.watch_address, last_signature: st.last_signature, minted_count: st.minted_count, supply: st.supply, milestones_announced: st.milestones_announced || [], updated_at: new Date().toISOString() };
-    const { error } = await supabase.from(TABLE).upsert(row, { onConflict: 'guild_id' });
-    if (error) {
-      if (isMissing(error)) tableMissing = true;
-      console.error(`[mintFeed] save: ${error.message}`);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.error(`[mintFeed] save: ${err.message}`);
-    return false;
-  }
-}
+const store = stateStore('mint_feed_state', 'mintFeed', 'migration_mintfeed.sql', (st) => ({ guild_id: st.guild_id, watch_address: st.watch_address, last_signature: st.last_signature, minted_count: st.minted_count, supply: st.supply, milestones_announced: st.milestones_announced || [] }));
+const loadState = (guildId) => store.load(guildId);
+const saveState = (st) => store.save(st);
 
 // ---------------------------------------------------------------- the poller
 const mem = { loaded: false, state: null, scanCursor: null }; // state = the saved row (kept in memory)
@@ -748,7 +780,7 @@ async function tick(client) {
     }
     failures = 0;
     lastOkAt = Date.now();
-    lastError = '';
+    problems.last = '';
     return { found: posted, more: sigs.length > take.length };
   } catch (err) {
     failures++;
@@ -804,7 +836,7 @@ function statusText() {
   if (!guilds.getFeatureChannel(guilds.homeId(), 'mintFeed')) return 'off (pick the mint feed channel in /setup)';
   const st = mem.state;
   const count = st?.minted_count != null ? ` · minted ${fmt(st.minted_count)}${st.supply ? ` / ${fmt(st.supply)}` : ''}` : '';
-  return `${timer ? 'on' : 'on (starts with the bot)'}${count}${lastError ? ` · last problem: ${lastError.slice(0, 120)}` : ''}${tableMissing ? ' · run migration_mintfeed.sql' : ''}`;
+  return `${timer ? 'on' : 'on (starts with the bot)'}${count}${problems.last ? ` · last problem: ${problems.last.slice(0, 120)}` : ''}${store.missing ? ' · run migration_mintfeed.sql' : ''}`;
 }
 
 // ---------------------------------------------------------------- dry run (TEST): /setup > "Mint feed test"
@@ -889,6 +921,8 @@ module.exports = {
   groups,
   b58encode,
   b58decode,
+  // shared with the sales feed (src/salesFeed.js): the same Helius client, poller pieces, embeds and logs
+  shared: { Reader, disc, b58decode, rpc, getTxAnyVersion, newSignatures, enrich, membersOf, toEmbed, problemLog, stateStore, clean, short, fmt, sol, sleep, ADDRESS_RE, EXPLORER, PER_MESSAGE, MAX_TX_PER_TICK, CLAIM_LEASE_SEC, MAX_BACKOFF_MS },
   _test: {
     T,
     reset() {
@@ -901,9 +935,8 @@ module.exports = {
       postedKeys.clear();
       busy = false;
       failures = 0;
-      tableMissing = false;
-      lastLog.clear();
-      lastError = '';
+      store.missing = false;
+      problems.reset();
 
     },
     mem,

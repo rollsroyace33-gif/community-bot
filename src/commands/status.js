@@ -60,6 +60,7 @@ module.exports = {
       `NFT Radar: ${ch(f('nftRadar'))}${f('nftRadar') ? ` (${require('../nftRadar').blocker(s.guildId) ? 'not running, see /nftradar status' : 'on, posts after approval'})` : ''}${from('nftRadar')}`,
       `SOL Radar: ${ch(f('solRadar'))}${f('solRadar') ? ` (${solRadarNote})` : ''}${from('solRadar')}`,
       ...(s.isHome ? [`Mint feed: ${ch(f('mintFeed'))} (${(() => { try { return require('../mintFeed').statusText(); } catch { return 'src/mintFeed.js missing'; } })()})${from('mintFeed')}`] : []), // HΛVØCZ only
+      ...(s.isHome ? [`Sales feed: ${ch(f('salesFeed'))} (${(() => { try { return require('../salesFeed').statusText(); } catch { return 'src/salesFeed.js missing'; } })()})${from('salesFeed')}`] : []), // HΛVØCZ only
       `Welcome: ${ch(f('welcome'))}${from('welcome')}`,
       `Ask (Q&A): ${ch(f('ask'))}${from('ask')}`,
       ...(s.personalVexo ? [`Get Vexo Assistant: ${ch(f('assistant'))}${from('assistant')}`] : []),

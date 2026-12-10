@@ -12,6 +12,8 @@ const CHECKS = [
   { file: 'src/claims.js', load: () => require('./claims'), needs: ['claim', 'release', 'startLeadership', 'isActive', 'whenActive', 'stop'] },
   { file: 'src/guilds.js', load: () => require('./guilds'), needs: ['getFeatureChannel', 'settings', 'patchSettings'] },
   { file: 'src/setup.js', load: () => require('./setup'), needs: ['KEYS', 'ensureChannels', 'missingHome', 'createMissingHome'] },
+  // the sales feed uses the mint feed's shared pieces: an older src/mintFeed.js has no `shared`
+  { file: 'src/mintFeed.js', load: () => require('./mintFeed'), needs: ['shared', 'cfg', 'offReason', 'startTimer', 'statusText', 'dryRun'] },
 ];
 
 // -> [{ file, missing: [names] }] (empty = every checked file is current)

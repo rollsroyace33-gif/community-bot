@@ -56,6 +56,7 @@ const HOME_CHANNEL_KEYS = {
   wallet: 'wallet', // wallet submit panel (WALLET_CHANNEL_ID)
   walletLog: 'walletLog', // wallet submission log (WALLET_LOG_CHANNEL_ID)
   mintFeed: 'mintFeed', // HΛVØCZ mint feed (src/mintFeed.js): /setup only, no .env value, never in other servers
+  salesFeed: 'salesFeed', // HΛVØCZ sales feed (src/salesFeed.js): the same rules as the mint feed
 };
 // the HΛVØCZ channels from .env alone
 function homeEnvChannels() {

@@ -322,7 +322,7 @@ const titles = () => posts().flatMap((s) => s.embeds.map((e) => e.title));
     assert.match(h2.out.at(-1).content, /mint feed is off/);
     // the home panel shows the two buttons next to Create missing channels
     const ids = h2.out.at(-1).components[1].toJSON().components.map((b) => b.custom_id);
-    assert.deepEqual(ids, ['setup:createhome', 'setup:mintch', 'setup:minttest']);
+    assert.deepEqual(ids.slice(0, 3), ['setup:createhome', 'setup:mintch', 'setup:minttest']); // + the sales feed buttons (salesfeed-v1)
     assert.match(h2.out.at(-1).content, /Mint feed: \*not set\*/);
   });
 

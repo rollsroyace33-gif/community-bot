@@ -229,6 +229,15 @@ async function startActive(c, { loaded, readyAt }) {
       }
     })(),
     (async () => {
+      // HΛVØCZ sales feed: the same rules as the mint feed (same key, same collection); never blocks startup
+      try {
+        const on = require('./salesFeed').startTimer(client);
+        step(on ? 'sales feed started (home server only)' : 'sales feed is off');
+      } catch (e) {
+        console.error('[startup] sales feed failed to start:', e.stack);
+      }
+    })(),
+    (async () => {
       // wallet submissions: each server's wallet panel + admin panel still exist (a deleted one is posted again, never twice)
       step('wallet panels check...');
       const w = await withTimeout('wallet panels check', () => require('./wallets').startupPanels(client), null, 60000);
@@ -302,6 +311,9 @@ async function shutdown(signal) {
   require('./nftRadar').stopTimer(); // runs and approval requests are in the database: nothing is repeated
   try {
     require('./mintFeed').stopTimer(); // the position is in the database: nothing is posted twice after the restart
+  } catch {}
+  try {
+    require('./salesFeed').stopTimer(); // the same for the sales feed
   } catch {}
   server.close();
   await Promise.allSettled([loggedOut, handedOver]);

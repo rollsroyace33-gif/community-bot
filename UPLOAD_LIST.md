@@ -1,29 +1,35 @@
-# mintfeed-v1: what to upload (GitHub website > open the folder > Add file > Upload files)
+# salesfeed-v1: what to upload (GitHub website > open the folder > Add file > Upload files)
 
-IMPORTANT FIRST: this pack is built on top of build **wallet-v3**. If wallet-v3 is not on GitHub yet, upload
-`backups/deploy-pack-wallet-v3/` first (it contains src/claims.js, src/buildCheck.js and others that this build needs).
+Built on top of **mintfeed-v1** (already live). Upload ALL files below in ONE commit (src/salesFeed.js needs the
+new src/mintFeed.js; if only one of them is uploaded, /setup and /status say which file is outdated).
 
-| File in deploy-pack                     | GitHub folder   |
-|-----------------------------------------|-----------------|
-| src/mintFeed.js (NEW)                   | src/            |
-| src/guilds.js                           | src/            |
-| src/build.js                            | src/            |
-| src/index.js                            | src/            |
-| src/commands/setup.js                   | src/commands/   |
-| src/commands/status.js                  | src/commands/   |
-| src/commands/help.js                    | src/commands/   |
-| supabase/migration_mintfeed.sql (NEW)   | supabase/       |
-| tests/mintfeed.test.js (NEW)            | tests/          |
-| tests/fixtures/havocz-mint-machine.json (NEW) | tests/fixtures/ |
-| tests/home-setup.test.js                | tests/          |
-| tests/wallets.test.js                   | tests/          |
-| package.json                            | (top folder)    |
-| .env.example                            | (top folder)    |
-| docs/VEXO_UPGRADE_PROGRESS.md           | docs/           |
+| File in deploy-pack                              | GitHub folder    |
+|--------------------------------------------------|------------------|
+| src/salesFeed.js (NEW)                           | src/             |
+| src/mintFeed.js                                  | src/             |
+| src/guilds.js                                    | src/             |
+| src/build.js                                     | src/             |
+| src/buildCheck.js                                | src/             |
+| src/index.js                                     | src/             |
+| src/commands/setup.js                            | src/commands/    |
+| src/commands/status.js                           | src/commands/    |
+| src/commands/help.js                             | src/commands/    |
+| supabase/migration_salesfeed.sql (NEW)           | supabase/        |
+| tests/salesfeed.test.js (NEW)                    | tests/           |
+| tests/fixtures/salesfeed-real-txs.json (NEW)     | tests/fixtures/  |
+| tests/mintfeed.test.js                           | tests/           |
+| package.json                                     | (top folder)     |
+| .env.example                                     | (top folder)     |
+| docs/VEXO_UPGRADE_PROGRESS.md                    | docs/            |
 
-SQL order (Supabase > SQL Editor; BACK UP FIRST; TEST project first, then live):
-1. supabase/migration_event_claims.sql (only if not run yet: it came with wallet-v3)
-2. supabase/migration_mintfeed.sql
+SQL (Supabase > SQL Editor; BACK UP FIRST; TEST project first, then live):
+1. supabase/migration_salesfeed.sql (creates ONE new table, sales_feed_state; changes nothing else)
 
-Render > Environment: add ONLY HELIUS_API_KEY (the collection and mint machine addresses are built in).
-Check: the startup log shows "build: mintfeed-v1" and "[mintFeed] running"; /status shows "Mint feed: ...".
+Render > Environment: NOTHING new (the same HELIUS_API_KEY as the mint feed).
+No `npm run deploy` needed (no new slash command).
+
+Check after the deploy:
+- startup log: "build: salesfeed-v1", "[salesFeed] running" and "sales feed started (home server only)"
+- /setup in HΛVØCZ: buttons "Sales feed channel" + "Sales feed test (dry run)" next to the mint feed buttons
+- pick your sales channel -> /setup and /status show "Sales feed: #channel · on"
+- "Sales feed test (dry run)" -> TEST posts (HΛVØCZ has no sale yet, so real sales of ANOTHER collection, marked demo)
