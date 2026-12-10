@@ -220,6 +220,15 @@ async function startActive(c, { loaded, readyAt }) {
       }
     })(),
     (async () => {
+      // HΛVØCZ mint feed: off by itself (silently) when MINT_COLLECTION_ADDRESS is empty; never blocks startup
+      try {
+        const on = require('./mintFeed').startTimer(client);
+        step(on ? 'mint feed started (home server only)' : 'mint feed is off');
+      } catch (e) {
+        console.error('[startup] mint feed failed to start:', e.stack);
+      }
+    })(),
+    (async () => {
       // wallet submissions: each server's wallet panel + admin panel still exist (a deleted one is posted again, never twice)
       step('wallet panels check...');
       const w = await withTimeout('wallet panels check', () => require('./wallets').startupPanels(client), null, 60000);
@@ -291,6 +300,9 @@ async function shutdown(signal) {
   require('./raffle').stopTimer(); // open raffles stay in the database and are drawn after the restart
   require('./solRadar').stopTimer(); // posted updates are remembered in the database: nothing is posted twice
   require('./nftRadar').stopTimer(); // runs and approval requests are in the database: nothing is repeated
+  try {
+    require('./mintFeed').stopTimer(); // the position is in the database: nothing is posted twice after the restart
+  } catch {}
   server.close();
   await Promise.allSettled([loggedOut, handedOver]);
   process.exit(0);

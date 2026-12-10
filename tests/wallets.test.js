@@ -55,6 +55,7 @@ const clone = (o) => (o === undefined ? o : JSON.parse(JSON.stringify(o)));
 const pause = () => new Promise((r) => setImmediate(r));
 let nextId = 1;
 let rpcFail = false;
+const claimKeys = new Set(); // event_claims (duplicate protection)
 const nowIso = () => new Date().toISOString();
 
 // = wallet_submit_list() in supabase/migration_wallets_v2.sql
@@ -83,11 +84,18 @@ async function walletSubmitList(a) {
 
 const fakeDb = {
   async rpc(name, a) {
-    if (rpcFail) {
+    if (rpcFail && !['claim_event', 'release_claim'].includes(name)) { // the simulated error hits the wallet call, not the duplicate-protection claim
       rpcFail = false;
       return { data: null, error: { message: 'simulated database error' } };
     }
     if (name === 'wallet_submit_list') return { data: await walletSubmitList(a), error: null };
+    // = claim_event() in supabase/migration_event_claims.sql (one-time keys; leases always free here)
+    if (name === 'claim_event') {
+      if (a.p_lease_seconds != null) return { data: true, error: null };
+      if (claimKeys.has(a.p_key)) return { data: false, error: null };
+      claimKeys.add(a.p_key);
+      return { data: true, error: null };
+    }
     if (name === 'count_ai_call') return { data: 1, error: null };
     return { data: 0, error: null };
   },
@@ -203,12 +211,13 @@ for (const [id, name] of [[HOME, 'HΛVØCZ'], [A, 'Moon Cats'], [B, 'Sun Dogs'],
 }
 for (const g of ['home', 'a', 'b', 'f']) for (const c of ['wallet', 'wallet2', 'wlog', 'logs', 'shop']) chan(`${g}-${c}`, { home: HOME, a: A, b: B, f: FREE }[g]);
 
+let interactionSeq = 0; // every fake interaction has its own id (the duplicate protection claims it)
 // a button press or a modal submit, through the real interactionCreate router
 function press(guildId, userId, customId, { wallet = null, fields = null, bot = false, manage = false } = {}) {
   const modal = wallet !== null || fields !== null;
   const values = fields || { wallet };
   const it = {
-    guildId, guild: guildsFake[guildId], client, customId, user: { id: userId, username: `user${userId.slice(-2)}`, bot },
+    id: `I${++interactionSeq}`, guildId, guild: guildsFake[guildId], client, customId, user: { id: userId, username: `user${userId.slice(-2)}`, bot },
     member: members[guildId]?.get(userId) || { roles: [] },
     memberPermissions: { has: (p) => manage && p === P.ManageGuild }, replied: false, deferred: false,
     inGuild: () => true, isAutocomplete: () => false, isChatInputCommand: () => false,
@@ -226,7 +235,7 @@ function press(guildId, userId, customId, { wallet = null, fields = null, bot = 
 // a /setup menu choice or picker, through the real interactionCreate router
 function setupPick(guildId, userId, customId, values = [], { manage = true, roles = [] } = {}) {
   const it = {
-    guildId, guild: guildsFake[guildId], client, customId, values, user: { id: userId, username: 'admin' },
+    id: `I${++interactionSeq}`, guildId, guild: guildsFake[guildId], client, customId, values, user: { id: userId, username: 'admin' },
     member: members[guildId]?.get(userId) || { roles: [] }, roles: new Map(roles.map((r) => [r.id, r])),
     memberPermissions: { has: (p) => manage && p === P.ManageGuild },
     inGuild: () => true, isAutocomplete: () => false, isChatInputCommand: () => false,
@@ -240,7 +249,7 @@ function setupPick(guildId, userId, customId, values = [], { manage = true, role
 // a /wallet command, through the real interactionCreate router
 function slash(guildId, userId, sub, opts = {}, { manage = true, group = null } = {}) {
   const it = {
-    guildId, guild: guildsFake[guildId], client, commandName: 'wallet', user: { id: userId, username: 'admin' }, member: members[guildId]?.get(userId) || { roles: [] },
+    id: `I${++interactionSeq}`, guildId, guild: guildsFake[guildId], client, commandName: 'wallet', user: { id: userId, username: 'admin' }, member: members[guildId]?.get(userId) || { roles: [] },
     memberPermissions: { has: (p) => manage && p === P.ManageGuild },
     inGuild: () => true, isAutocomplete: () => false, isChatInputCommand: () => true,
     options: {
@@ -289,6 +298,7 @@ async function test(name, fn) {
 
 const iso = (days) => new Date(Date.now() + days * 86400000).toISOString();
 async function reset() {
+  await new Promise((r) => setTimeout(r, 30)); // background panel refreshes of the previous test finish first
   tables.wallet_settings = [];
   tables.wallet_roles = [];
   tables.wallet_submissions = [];
@@ -301,6 +311,7 @@ async function reset() {
   for (const k of Object.keys(members)) delete members[k];
   wallets._test.lastPress.clear();
   rpcFail = false;
+  claimKeys.clear();
   tables.guilds = [
     { guild_id: HOME, name: 'HΛVØCZ', status: 'active', settings: {} },
     { guild_id: A, name: 'Moon Cats', status: 'active', boss_user_id: U(90), trial_ends_at: iso(10), settings: { channels: { wallet: 'a-wallet', walletLog: 'a-wlog', logs: 'a-logs', marketplace: 'a-shop' } } },
@@ -914,6 +925,162 @@ const settingsOf = (guildId) => tables.wallet_settings.find((s) => s.guild_id ==
       assert.match(st, g === A ? /\(available\)/ : /locked: premium/);
       s.guild.members.me = { id: BOT };
     }
+  });
+
+  // ================================================================ wallet-v3 (the live /setup crash + owner's checks)
+  say('== 8. wallet-v3: /setup never crashes, panels, roles, duplicates ==');
+  const setupCmd = require(src('commands/setup.js'));
+  client.commands.set('setup', setupCmd);
+  // /setup typed in a server, through the real interactionCreate router
+  function setupSlash(guildId, userId = REMO) {
+    const g = guildsFake[guildId];
+    g.channels.fetch ||= async () => new Map(Object.values(channels).filter((c) => c.guildId === guildId && !c.deleted).map((c) => [c.id, c]));
+    g.channels.cache.has ||= (id) => !!channels[id] && channels[id].guildId === guildId && !channels[id].deleted;
+    const it = slash(guildId, userId, null, {}, { manage: true });
+    it.commandName = 'setup';
+    it.deferReply = async () => {};
+    return it;
+  }
+  const menuOf = (it) => {
+    const msg = it.out.at(-1);
+    const menu = (msg.components || []).flatMap((r) => r.components || []).find((c) => c.custom_id === 'setup:menu');
+    return menu ? menu.options.map((o) => o.value) : [];
+  };
+  const crashed = (it) => it.out.some((m) => /Something went wrong/.test(m.content || ''));
+  // what the live server had: a NEW src/commands/setup.js with an OLD src/wallets.js (wallet-v1: no BUILTIN_LISTS)
+  async function withOldWalletsFile(fn) {
+    const real = require.cache[src('wallets.js')].exports;
+    const old = { ...real };
+    for (const k of ['BUILTIN_LISTS', 'listsOf', 'setListRole', 'ensurePanels', 'panelNote', 'startupPanels', 'publicLogWarning']) delete old[k];
+    require.cache[src('wallets.js')].exports = old;
+    try {
+      return await fn();
+    } finally {
+      require.cache[src('wallets.js')].exports = real;
+    }
+  }
+
+  await test('/setup opens in HΛVØCZ AND a customer server, with and without wallet settings: wallet channels + the 3 role selectors', async () => {
+    for (const [g, withWallet] of [[HOME, false], [HOME, true], [A, false], [A, true]]) {
+      if (withWallet) prepare(g);
+      const it = setupSlash(g);
+      await onInteraction(it);
+      assert.ok(!crashed(it), `no crash in ${g === HOME ? 'HΛVØCZ' : 'customer'} (${withWallet ? 'with' : 'without'} wallet settings): ${errors.join(' | ').slice(0, 600)}`);
+      const content = it.out.at(-1).content;
+      assert.ok(content.startsWith(`-# build: ${require('../src/build').BUILD}`), content.slice(0, 40));
+      const v = menuOf(it);
+      for (const want of ['ch:wallet', 'ch:walletLog', 'wrole:og', 'wrole:wl', 'wrole:freemint', 'wpanel']) assert.ok(v.includes(want), `${want} in the menu (${g})`);
+      assert.ok(v.length <= 25, 'Discord allows 25 options');
+      assert.match(content, /Wallet list roles: OG: .* · WL: .* · Free Mint: /);
+      if (withWallet) assert.match(content, /OG: <@&[^>]*-og>/);
+      assert.ok(!/Outdated file/.test(content));
+      tables.wallet_roles = [];
+      tables.wallet_settings = [];
+    }
+    // the labels the admin sees
+    const it = setupSlash(A);
+    await onInteraction(it);
+    const opts = it.out.at(-1).components[0].components[0].options.map((o) => o.label);
+    for (const l of ['Wallet submit channel (the Submit Wallet panel)', 'Wallet list role: OG', 'Wallet list role: WL', 'Wallet list role: Free Mint Access']) assert.ok(opts.includes(l), l);
+  });
+
+  await test('THE live crash: new setup.js + OLD wallets.js -> /setup still opens (HΛVØCZ + customer), names the outdated file, logs the missing item', async () => {
+    await withOldWalletsFile(async () => {
+      for (const g of [HOME, A]) {
+        const it = setupSlash(g);
+        await onInteraction(it);
+        assert.ok(!crashed(it), 'no "Something went wrong"');
+        const content = it.out.at(-1).content;
+        assert.match(content, /Outdated file\(s\) on the server: src\/wallets\.js/);
+        assert.match(content, /Wallet list roles: \*\(not available: src\/wallets\.js on the server is outdated/);
+        const v = menuOf(it);
+        assert.ok(v.includes('ch:control') && v.includes('ch:wallet'), 'every other option is still there');
+        assert.ok(!v.some((x) => x.startsWith('wrole:')), 'no role picker without the list definitions');
+      }
+      assert.ok(errors.some((e) => e.includes('[setup] BUILTIN_LISTS in src/wallets.js') && e.includes('is missing')), errors.join(' | '));
+      // an old menu message still on screen: picking a wallet role is answered, never a crash
+      const pick = setupPick(A, U(90), 'setup:wrole:og', [R(A, 'og')]);
+      await onInteraction(pick);
+      assert.ok(!crashed(pick));
+      assert.equal(tables.wallet_roles.length, 0, 'nothing saved');
+      // choosing the wallet channel still saves; the panel note says why no panel came
+      const ch = setupPick(A, U(90), 'setup:ch:wallet', ['a-wallet2']);
+      await onInteraction(ch);
+      assert.ok(!crashed(ch));
+      assert.match(last(ch), /is now <#a-wallet2>/);
+      assert.match(last(ch), /wallet panels could not be posted: src\/wallets\.js on the server is outdated/);
+    });
+    assert.deepEqual(require(src('buildCheck.js')).staleFiles(), [], 'with the real file nothing is outdated');
+  });
+
+  await test('saving the wallet channels and the 3 roles in /setup persists PER SERVER (A, B and HΛVØCZ separate)', async () => {
+    for (const [g, sub, log] of [[A, 'a-wallet2', 'a-logs'], [B, 'b-wallet2', 'b-wlog'], [HOME, 'home-wallet2', 'home-wlog']]) {
+      await onInteraction(setupPick(g, REMO, 'setup:ch:wallet', [sub]));
+      await onInteraction(setupPick(g, REMO, 'setup:ch:walletLog', [log]));
+      for (const k of ['og', 'wl', 'freemint']) await onInteraction(setupPick(g, REMO, `setup:wrole:${k}`, [R(g, k)]));
+    }
+    for (const [g, sub, log] of [[A, 'a-wallet2', 'a-logs'], [B, 'b-wallet2', 'b-wlog'], [HOME, 'home-wallet2', 'home-wlog']]) {
+      const row = tables.guilds.find((r) => r.guild_id === g);
+      assert.equal(row.settings.channels.wallet, sub, `${g} wallet channel saved in its own row`);
+      assert.equal(row.settings.channels.walletLog, log);
+      assert.deepEqual(tables.wallet_roles.filter((r) => r.guild_id === g).map((r) => r.list_key).sort(), ['freemint', 'og', 'wl']);
+    }
+    await guilds.load(); // a restart reads the same
+    assert.equal(guilds.getFeatureChannel(guilds.settings(A), 'wallet'), 'a-wallet2');
+    assert.equal(guilds.getFeatureChannel(guilds.settings(B), 'wallet'), 'b-wallet2');
+    assert.equal(guilds.getFeatureChannel(guilds.settings(HOME), 'wallet'), 'home-wallet2', 'HΛVØCZ: /setup wins over WALLET_CHANNEL_ID');
+    // one panel + one admin panel per server, in its own channels
+    for (const [sub, log] of [['a-wallet2', 'a-logs'], ['b-wallet2', 'b-wlog'], ['home-wallet2', 'home-wlog']]) {
+      assert.equal(inChannel(sub).length, 1, `${sub}: one panel`);
+      assert.equal(inChannel(log).filter((m) => (m.embeds[0]?.title || '').includes('admin')).length, 1, `${log}: one admin panel`);
+      assert.deepEqual(ids(inChannel(sub)[0]), ['wl:s:og', 'wl:s:wl', 'wl:s:freemint', 'wl:mine']);
+    }
+  });
+
+  await test('roles per button: all three roles = all three lists; one role = only its list; no role = polite refusal everywhere', async () => {
+    prepare(A);
+    setMember(A, U(1), [R(A, 'og'), R(A, 'wl'), R(A, 'freemint')]);
+    setMember(A, U(2), [R(A, 'freemint')]);
+    setMember(A, U(3), []);
+    const r1 = await submitAs(A, U(1), 'og', W1);
+    const r2 = await submitAs(A, U(1), 'wl', W2);
+    const r3 = await submitAs(A, U(1), 'freemint', W3);
+    assert.match(r1.text, /saved for \*\*OG\*\*/);
+    assert.match(r2.text, /saved for \*\*WL\*\*/);
+    assert.match(r3.text, /saved for \*\*Free Mint\*\*/);
+    assert.equal(tables.wallet_submissions.filter((s) => s.user_id === U(1)).length, 3);
+    assert.match((await submitAs(A, U(2), 'og', W4)).button, /only for <@&200000000000000002-og> holders.*You can submit in: \*\*Free Mint\*\*/);
+    assert.match((await submitAs(A, U(2), 'freemint', W4)).text, /saved for \*\*Free Mint\*\*/);
+    for (const k of ['og', 'wl', 'freemint']) {
+      const r = await submitAs(A, U(3), k, W4);
+      assert.match(r.button, /🙏 This list is only for .* holders\./);
+      assert.ok(!/You can submit in/.test(r.button));
+    }
+    // the same wallet by two members in one list: refused; the first member's wallet is untouched
+    setMember(A, U(4), [R(A, 'og')]);
+    assert.match((await submitAs(A, U(4), 'og', W1)).text, /already submitted in the \*\*OG\*\* list by \*\*another member\*\*/);
+    assert.equal(tables.wallet_submissions.find((s) => s.user_id === U(1) && s.list_key === 'og').wallet, W1);
+  });
+
+  await test('one Discord interaction reaching two copies of the bot is handled ONCE (wallet submit, /setup save)', async () => {
+    prepare(A);
+    setMember(A, U(1), [R(A, 'og')]);
+    const b = press(A, U(1), 'wl:s:og');
+    await onInteraction(b);
+    wallets._test.lastPress.clear();
+    const m = press(A, U(1), b.modal.custom_id, { wallet: W1 });
+    const sameEvent = { ...m, out: [] };
+    sameEvent.editReply = async (x) => sameEvent.out.push(flat(x));
+    sameEvent.deferReply = async () => {};
+    await onInteraction(m);
+    wallets._test.lastPress.clear();
+    await onInteraction(sameEvent); // the other copy gets the SAME interaction id
+    assert.equal(sameEvent.out.length, 0, 'the second copy says nothing');
+    assert.equal(inChannel('a-wlog').filter((x) => x.content.includes(W1)).length, 1, 'ONE log line');
+    const s = setupPick(A, U(90), 'setup:ch:wallet', ['a-wallet2']);
+    await onInteraction(s);
+    await onInteraction({ ...s, out: [] });
+    assert.equal(inChannel('a-wallet2').length, 1, 'ONE panel');
   });
 
   say(`\n${passed} passed, ${failed} failed`);

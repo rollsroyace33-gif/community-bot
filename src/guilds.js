@@ -55,6 +55,7 @@ const HOME_CHANNEL_KEYS = {
   assistant: 'assistant', // get-vexo-assistant (VEXO_ASSISTANT_CHANNEL_ID)
   wallet: 'wallet', // wallet submit panel (WALLET_CHANNEL_ID)
   walletLog: 'walletLog', // wallet submission log (WALLET_LOG_CHANNEL_ID)
+  mintFeed: 'mintFeed', // HΛVØCZ mint feed (src/mintFeed.js): /setup only, no .env value, never in other servers
 };
 // the HΛVØCZ channels from .env alone
 function homeEnvChannels() {

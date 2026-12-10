@@ -42,7 +42,9 @@ const FEATURE_OF = { games: 'general' };
 
 // the channel choices (identical everywhere; a key tied to a switched-off flag is hidden)
 const channelKeys = (guildId) => Object.entries(CHANNEL_KEYS).filter(([k]) => !setup.KEYS[k]?.flag || guilds.settings(guildId)[setup.KEYS[k].flag] === true);
-const labelOf = (key) => CHANNEL_KEYS[key] || key;
+// HΛVØCZ only, not in the shared menu (customer servers never see it): its own buttons below the menu
+const MINT_LABEL = 'Mint feed channel (every HΛVØCZ mint is posted there)';
+const labelOf = (key) => CHANNEL_KEYS[key] || (key === 'mintFeed' ? MINT_LABEL : key);
 // Manage Server, or the boss of THIS server
 const isManager = (interaction) => !!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) || identity.isBoss(interaction.user, interaction);
 
@@ -152,8 +154,21 @@ async function walletPanels(interaction) {
 }
 const createRow = (missing) =>
   new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('setup:createhome').setLabel(missing.length ? `Create missing channels (${missing.length})` : 'Create missing channels').setStyle(ButtonStyle.Primary).setDisabled(!missing.length)
+    new ButtonBuilder().setCustomId('setup:createhome').setLabel(missing.length ? `Create missing channels (${missing.length})` : 'Create missing channels').setStyle(ButtonStyle.Primary).setDisabled(!missing.length),
+    // HΛVØCZ mint feed (src/mintFeed.js): pick the channel, and a TEST dry run
+    new ButtonBuilder().setCustomId('setup:mintch').setLabel('Mint feed channel').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('setup:minttest').setLabel('Mint feed test (dry run)').setStyle(ButtonStyle.Secondary)
   );
+// HΛVØCZ: one line about the mint feed
+function mintLine(guildId) {
+  try {
+    const id = guilds.getFeatureChannel(guildId, 'mintFeed');
+    return `\nMint feed: ${id ? `<#${id}>` : '*not set*'} · ${require('../mintFeed').statusText()}`;
+  } catch (err) {
+    warnOnce('src/mintFeed.js', err.message);
+    return '';
+  }
+}
 
 async function panel(guild, note = '') {
   const guildId = guild?.id || guilds.homeId();
@@ -164,7 +179,7 @@ async function panel(guild, note = '') {
     : '';
   const stale = require('../buildCheck').staleText();
   return {
-    content: `${BUILD_LINE}\n${stale ? `${stale}\n` : ''}${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}\n${await walletLine(guildId)}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
+    content: `${BUILD_LINE}\n${stale ? `${stale}\n` : ''}${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}\n${await walletLine(guildId)}${home ? mintLine(guildId) : ''}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
     components: home ? [menuRow(guildId), createRow(missing)] : [menuRow(guildId)],
     allowedMentions: { parse: [] },
   };
@@ -230,6 +245,28 @@ async function handleComponent(interaction) {
     return interaction.editReply(await panel(interaction.guild, note));
   }
 
+  // ---- HΛVØCZ mint feed: channel picker, and the TEST dry run (never in other servers)
+  if (kind === 'mintch' || kind === 'minttest' || kind === 'mintrun') {
+    if (!home) return show();
+    if (kind === 'mintch') {
+      const picker = new ChannelSelectMenuBuilder().setCustomId('setup:ch:mintFeed').setChannelTypes(...textTypes).setMinValues(0).setMaxValues(1).setPlaceholder('Choose the mint feed channel');
+      return withMenu(`Choose the channel to use as: **${MINT_LABEL}**\nEvery new mint is posted there by itself (no command). Choose none to turn the mint feed off.`, new ActionRowBuilder().addComponents(picker));
+    }
+    if (kind === 'minttest') {
+      const picker = new ChannelSelectMenuBuilder().setCustomId('setup:mintrun').setChannelTypes(...textTypes).setMaxValues(1).setPlaceholder('Choose a channel for the TEST posts');
+      return withMenu('**Mint feed test (dry run)**: choose a channel. I post the last few real mints of the collection there, marked **TEST** (nothing is saved, the real feed is not touched). No real mint yet = one clearly marked sample.', new ActionRowBuilder().addComponents(picker));
+    }
+    await interaction.deferUpdate();
+    const channel = interaction.guild.channels.cache.get(interaction.values[0]) || (await interaction.client.channels.fetch(interaction.values[0]).catch(() => null));
+    let note;
+    try {
+      note = await require('../mintFeed').dryRun(interaction.client, channel);
+    } catch (err) {
+      note = `⚠️ Mint feed test failed: ${err.message}`;
+    }
+    return interaction.editReply(await panel(interaction.guild, note));
+  }
+
   // ---- the main menu: show the matching picker (the same in every server)
   if (kind === 'menu') {
     const pick = interaction.values[0];
@@ -269,12 +306,12 @@ async function handleComponent(interaction) {
     return show('✅ Ticket instructions saved.');
   }
   if (kind === 'ch') {
-    if (!channelKeys(guildId).some(([k]) => k === key)) return show(); // not a channel this server can set
+    if (!channelKeys(guildId).some(([k]) => k === key) && !(key === 'mintFeed' && home)) return show(); // not a channel this server can set
     const id = interaction.values[0] || '';
     if (!id) {
       if (!home) return show();
       await guilds.patchSettings(guildId, { channels: { [key]: '' } });
-      return show(`✅ ${labelOf(key)}: back to the .env value.`);
+      return show(key === 'mintFeed' ? '✅ Mint feed channel removed: the mint feed is off.' : `✅ ${labelOf(key)}: back to the .env value.`);
     }
     // only shop content goes to the shop: no other feature may use the marketplace channel
     const c = guilds.settings(guildId).channels;
