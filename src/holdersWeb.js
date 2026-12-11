@@ -135,8 +135,8 @@ const overHttps = (req) => String(req.headers['x-forwarded-proto'] || '').split(
 function expectedMessage(row, c) {
   if (!row?.nonce || !row?.wallet || !row?.issued_at) return null;
   return holders.buildMessage({
-    domain: c.domain, base: c.base, wallet: row.wallet, discordId: row.discord_id, username: row.username, guildName: row.guild_name,
-    nonce: row.nonce, issuedAt: new Date(row.issued_at).toISOString(), expiresAt: new Date(row.expires_at).toISOString(),
+    domain: c.domain, wallet: row.wallet, discordId: row.discord_id, guildId: row.guild_id,
+    nonce: row.nonce, issuedAt: row.issued_at, expiresAt: row.expires_at,
   });
 }
 

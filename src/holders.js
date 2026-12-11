@@ -252,22 +252,31 @@ async function consumeToken(token) {
 }
 
 // ---------------------------------------------------------------- the message the member signs
-// Sign-In-With-Solana layout (wallets like Phantom check the domain line against the page they are on).
+// A short PLAIN-TEXT message: printable ASCII + "\n" only, fixed labels. It is deliberately NOT a
+// Sign-In-With-Solana message: Phantom parses anything that starts with "... wants you to sign in with your
+// Solana account:" as SIWS and refuses it without a prompt when one character breaks the SIWS grammar (holders-v1
+// put the server name "HΛVØCZ" there -> "invalid formatting"). Display names stay on the web page; the message
+// carries only numbers / base58 / base64url / the domain.
 // The server ALWAYS rebuilds this text from the token's row; it never signs-off on text sent by the browser.
-function buildMessage({ domain, base, wallet, discordId, username, guildName, nonce, issuedAt, expiresAt }) {
-  return [
-    `${domain} wants you to sign in with your Solana account:`,
-    wallet,
+const asciiOnly = (s, max) => String(s ?? '').replace(/[^\x20-\x7E]/g, '').trim().slice(0, max);
+const isoSec = (t) => new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
+function buildMessage({ domain, wallet, discordId, guildId, nonce, issuedAt, expiresAt }) {
+  const text = [
+    'Vexo holder verification',
     '',
-    `Vexo holder verification for Discord user ${oneLine(username, 40)} (${discordId}) in server ${oneLine(guildName, 80)}. Signing is free: it is not a transaction, costs no fee and gives no access to your funds.`,
+    'Sign to link this wallet to your Discord account.',
+    'This is NOT a transaction: no fee, no access to funds.',
     '',
-    `URI: ${base}/verify`,
-    'Version: 1',
-    'Chain ID: mainnet',
-    `Nonce: ${nonce}`,
-    `Issued At: ${issuedAt}`,
-    `Expiration Time: ${expiresAt}`,
+    `Domain: ${asciiOnly(domain, 253)}`,
+    `Wallet: ${asciiOnly(wallet, 44)}`,
+    `Discord user id: ${asciiOnly(discordId, 20)}`,
+    `Server id: ${asciiOnly(guildId, 20)}`,
+    `Nonce: ${asciiOnly(nonce, 64)}`,
+    `Issued at: ${isoSec(issuedAt)}`,
+    `Expires at: ${isoSec(expiresAt)}`,
   ].join('\n');
+  if (!/^[\x20-\x7E\n]+$/.test(text)) throw new Error('signed message is not plain ASCII'); // never happens: belt and braces
+  return text;
 }
 // ed25519 check with Node's own crypto (no extra library)
 function verifySignature(message, signature, wallet) {

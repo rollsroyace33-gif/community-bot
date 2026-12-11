@@ -337,7 +337,11 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     assert.equal(tables.holder_wallet_links.length, 1);
     assert.equal(tables.holder_wallet_links[0].discord_id, U1);
     // the message carries the domain, user, server, nonce, issued-at and expiry
-    for (const part of [`${DOMAIN} wants you to sign in`, kp.address, U1, 'user01', 'HΛVØCZ', 'Nonce: ', 'Issued At: ', 'Expiration Time: ', `URI: ${BASE}/verify`, 'not a transaction']) assert.ok(r.message.includes(part), part);
+    for (const part of [`Domain: ${DOMAIN}`, `Wallet: ${kp.address}`, `Discord user id: ${U1}`, `Server id: ${HOME}`, 'Nonce: ', 'Issued at: ', 'Expires at: ', 'NOT a transaction']) assert.ok(r.message.includes(part), part);
+    // plain ASCII, no display names, not a (half) Sign-In-With-Solana message (Phantom refuses those)
+    assert.ok(/^[\x20-\x7E\n]+$/.test(r.message), 'printable ASCII + \\n only');
+    assert.ok(!r.message.includes('HΛVØCZ') && !r.message.includes('user01'), 'names stay on the page, not in the message');
+    assert.ok(!/wants you to sign in/i.test(r.message), 'not SIWS-shaped');
     // only the token's HASH is stored, never the token
     assert.ok(!JSON.stringify(tables.holder_nonces).includes(r.t));
     assert.equal(tables.holder_nonces[0].token_hash, holders.sha256(r.t));
@@ -356,6 +360,30 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     assert.equal(tables.holder_wallet_links.length, 0);
     assert.equal(tables.holder_nonces[0].attempts, 1);
     assert.ok(!tables.holder_nonces[0].used_at, 'a failed try does not use the link up');
+  });
+  await test('message builder: always short printable ASCII (unicode / emoji / very long names never reach it); signature valid vs tampered', async () => {
+    const kp = keypair();
+    const base = { domain: DOMAIN, wallet: kp.address, discordId: U1, guildId: HOME, nonce: 'abcDEF123_-xyz', issuedAt: '2026-12-11T10:00:00.123Z', expiresAt: new Date(Date.parse('2026-12-11T10:10:00Z')) };
+    const weird = { username: '🔥ŁØŘĐ'.repeat(200) + '‮', guildName: 'HΛVØCZ 💀  \r\n ' + 'x'.repeat(5000) };
+    const m = holders.buildMessage({ ...base, ...weird });
+    assert.equal(m, holders.buildMessage(base), 'display names are not part of the message');
+    assert.ok(/^[\x20-\x7E\n]+$/.test(m), 'printable ASCII + \\n only');
+    assert.ok(!m.includes('\r') && !/ \n| $/.test(m), 'no CR, no trailing spaces');
+    assert.ok(m.length < 400, `short (${m.length})`);
+    assert.ok(m.split('\n').every((l) => l.length <= 80), 'no long lines');
+    assert.ok(m.includes('Issued at: 2026-12-11T10:00:00Z') && m.includes('Expires at: 2026-12-11T10:10:00Z'));
+    // a non-ASCII value that somehow got into an id field is dropped, never signed
+    assert.ok(/^[\x20-\x7E\n]+$/.test(holders.buildMessage({ ...base, discordId: '12Λ3' })));
+    // signature: exact bytes verify; any change does not
+    const sig = kp.sign(m);
+    assert.equal(holders.verifySignature(m, sig, kp.address), true);
+    assert.equal(holders.verifySignature(m.replace(U1, '999'), sig, kp.address), false);
+    assert.equal(holders.verifySignature(`${m}\n`, sig, kp.address), false);
+    assert.equal(holders.verifySignature(m.replace(/\n/g, '\r\n'), sig, kp.address), false);
+    const bad = Buffer.from(sig);
+    bad[5] ^= 1;
+    assert.equal(holders.verifySignature(m, bad, kp.address), false);
+    assert.equal(holders.verifySignature(m, sig, keypair().address), false);
   });
   await test('wrong domain (a message signed for another site): refused, even with a valid signature over it', async () => {
     await reset();

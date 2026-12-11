@@ -1,6 +1,6 @@
 # Vexo upgrade: progress (single source of truth)
 
-Last updated: 2026-12-11 (new feature Holder Verification, build "holders-v1"; before: Sales Feed, build "salesfeed-v1"). The full instructions are in `docs/VEXO_UPGRADE_SPEC.md`. The audit and plan are in `docs/VEXO_UPGRADE_PLAN.md`.
+Last updated: 2026-12-11 (Phantom signing fix, build "holders-v3"; Holder Verification "holders-v1"; before: Sales Feed, build "salesfeed-v1"). The full instructions are in `docs/VEXO_UPGRADE_SPEC.md`. The audit and plan are in `docs/VEXO_UPGRADE_PLAN.md`.
 On "resume": read the spec, read this file, run the syntax check and `npm test`, report, wait for OK.
 
 ## Phases
@@ -56,6 +56,13 @@ On "resume": read the spec, read this file, run the syntax check and `npm test`,
 - Not tested for real: Discord buttons in a real server, the real AI research answer quality. Tavily itself was checked live (works).
 - Exact next action for Claude: WAIT. Fix only what the owner reports. When the owner says NFT Radar works, mark phase 3 DONE. Next planned phase: 5 (Full Web3 AI assistant), only after the owner's written OK.
 
+## Fix (2026-12-11): Holder Verification signing on Phantom (build "holders-v3")
+
+- Owner's report: Phantom (mobile, in-app browser) showed "The app's signature request cannot be shown due to invalid formatting." and no prompt; Solflare worked.
+- Root cause: the holders-v1 message started with "<domain> wants you to sign in with your Solana account:" (Sign-In-With-Solana shape) and its statement line held the server name "HΛVØCZ" (+ username). Phantom parses SIWS-shaped messages strictly (statement = RFC 3986 reserved/unreserved chars + space) and, per its docs, a SIWS message that fails to parse is refused without a prompt. Solflare does not parse it, so it signed.
+- Fix: `src/holders.js` buildMessage = short plain text, printable ASCII + "\n" only, fixed labels (Domain, Wallet, Discord user id, Server id, Nonce, Issued at, Expires at), no display names (they stay on the page), not SIWS. `src/holdersWeb.js` passes guild_id. `public/verify.js`: Phantom signs through its own provider with display "utf8" when that provider is connected to the same address (else Wallet Standard, as for all other wallets); specific errors + "Try again" (signs again) + "Use another wallet" + Phantom tip; Phantom browse deep link now https://phantom.com/ul/browse/<url>?ref=<ref> (Phantom docs), Solflare https://solflare.com/ul/v1/browse/<url>?ref=<ref> (unchanged); the token is inside the encoded URL. Server checks unchanged (domain, nonce, expiry, user from token, single use). No SQL change.
+- Tests: holders 31 pass (new: message builder ASCII/short with unicode, emoji, very long names; valid vs tampered signature). `npm test` exit 0.
+- Exact next action for Claude: WAIT for the owner's upload + hand test (Phantom mobile + extension, Solflare, Backpack).
 ## New feature (2026-12-11): Holder Verification — BUILT, WAITING FOR MY TEST (build "holders-v1")
 
 - Owner's request: members link a Solana wallet on a web page (sign a MESSAGE, never a transaction) and get Discord roles from how many NFTs of the configured collection(s) they hold; the link is global per Discord user (other servers: just "Refresh Roles"); listed NFTs do not count; roles update by themselves (webhook); admins set rules with buttons; premium; HΛVØCZ unlimited; security first.

@@ -1,4 +1,4 @@
-// Vexo holder verification page (build holders-v1). No libraries, no trackers, talks only to this site.
+// Vexo holder verification page (build holders-v3). No libraries, no trackers, talks only to this site.
 // What the page asks the wallet for: CONNECT (to read the public address) and SIGN A MESSAGE. Nothing else:
 // it never asks for a transaction, a fee, a seed phrase or a private key.
 (function () {
@@ -97,6 +97,10 @@
           });
         },
         sign: function (conn, bytes) {
+          // Phantom: same connection, but its own signMessage so the text is shown with the "utf8" display option.
+          // Only when Phantom's provider is connected to EXACTLY this address; otherwise the Wallet Standard call.
+          var ph = phantomFor(w, conn);
+          if (ph) return ph.signMessage(bytes, 'utf8').then(function (r) { return (r && r.signature) || r; });
           return f['solana:signMessage'].signMessage({ account: conn.account, message: bytes }).then(function (out) {
             var o = Array.isArray(out) ? out[0] : out;
             return o.signature;
@@ -104,6 +108,14 @@
         },
       });
     } catch (e) { /* a broken wallet is skipped */ }
+  }
+  function phantomFor(w, conn) {
+    try {
+      if (!/phantom/i.test(String(w.name || ''))) return null;
+      var p = window.phantom && window.phantom.solana;
+      if (!p || !p.isPhantom || typeof p.signMessage !== 'function' || !p.publicKey) return null;
+      return String(p.publicKey.toString()) === String(conn.address) ? p : null;
+    } catch (e) { return null; }
   }
   var registerApi = { register: function () { Array.prototype.forEach.call(arguments, fromStandard); return function () {}; } };
   window.addEventListener('wallet-standard:register-wallet', function (ev) {
@@ -136,11 +148,15 @@
   }
 
   // ---------------------------------------------------------------- screens
-  function renderError(text, canRetry) {
+  function backToConnect() { state.address = ''; state.message = ''; state.busy = false; renderConnect(); }
+  // retry: what "Try again" does (null = no button)
+  function renderError(text, retry, isPhantom) {
     step(state.address ? 'sign' : 'connect');
     show([
       errorBox(text),
-      canRetry ? el('button', { class: 'btn', type: 'button', text: 'Try again', onclick: function () { state.address = ''; state.busy = false; renderConnect(); } }) : null,
+      retry ? el('button', { class: 'btn primary', type: 'button', text: 'Try again', onclick: retry }) : null,
+      retry && retry !== backToConnect ? el('button', { class: 'btn mt', type: 'button', text: 'Use another wallet', onclick: backToConnect }) : null,
+      isPhantom ? el('div', { class: 'alert info', text: 'Phantom tip: on a phone, open this link inside the Phantom app (Browser tab), not in Discord or another browser. Make sure Phantom is updated to the latest version.' }) : null,
       el('p', { class: 'small', text: 'If this keeps happening, go back to Discord and press Verify Holder again for a new link.' }),
     ]);
   }
@@ -160,7 +176,7 @@
       var ref = encodeURIComponent(location.origin);
       nodes.push(el('div', { class: 'alert info', text: 'On a phone, open this page inside your wallet app:' }));
       nodes.push(el('div', { class: 'wallets' }, [
-        el('a', { class: 'btn primary', href: 'https://phantom.app/ul/browse/' + encodeURIComponent(here) + '?ref=' + ref, rel: 'noopener noreferrer', text: 'Open in Phantom' }),
+        el('a', { class: 'btn primary', href: 'https://phantom.com/ul/browse/' + encodeURIComponent(here) + '?ref=' + ref, rel: 'noopener noreferrer', text: 'Open in Phantom' }),
         el('a', { class: 'btn', href: 'https://solflare.com/ul/v1/browse/' + encodeURIComponent(here) + '?ref=' + ref, rel: 'noopener noreferrer', text: 'Open in Solflare' }),
       ]));
       nodes.push(el('p', { class: 'small', text: 'Backpack or another wallet: open the wallet app, go to its built-in browser and paste the link you got in Discord (it works once, for 10 minutes).' }));
@@ -195,7 +211,7 @@
       })
       .catch(function (e) {
         state.busy = false;
-        renderError(userText(e), true);
+        renderError(userText(e), backToConnect, /phantom/i.test(w.name));
       });
   }
 
@@ -230,7 +246,10 @@
       })
       .catch(function (e) {
         state.busy = false;
-        renderError(userText(e), true);
+        // the message is still valid: "Try again" signs again with the same wallet; a server answer that the
+        // message no longer matches needs a fresh challenge -> connect again
+        var stale = /does not match|connect your wallet/i.test(String((e && e.message) || ''));
+        renderError(userText(e), stale ? backToConnect : renderSign, /phantom/i.test(state.wallet && state.wallet.name));
       });
   }
 
@@ -252,6 +271,8 @@
   function userText(e) {
     var m = String((e && e.message) || e || '');
     if (/reject|denied|declin|cancel/i.test(m)) return 'You cancelled in the wallet. Nothing happened. You can try again.';
+    if (/format|invalid input|-32000|not supported|unsupported/i.test(m)) return 'Your wallet could not show the message to sign (' + m.slice(0, 120) + '). Update the wallet app and try again, or use another wallet.';
+    if (/locked|unlock/i.test(m)) return 'Your wallet is locked. Unlock it and try again.';
     if (/fetch|network/i.test(m)) return 'Network problem. Please check your connection and try again.';
     return m.slice(0, 300) || 'Something went wrong. Please try again.';
   }
