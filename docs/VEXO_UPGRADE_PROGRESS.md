@@ -1,6 +1,6 @@
 # Vexo upgrade: progress (single source of truth)
 
-Last updated: 2026-12-11 (Phantom signing fix, build "holders-v3"; Holder Verification "holders-v1"; before: Sales Feed, build "salesfeed-v1"). The full instructions are in `docs/VEXO_UPGRADE_SPEC.md`. The audit and plan are in `docs/VEXO_UPGRADE_PLAN.md`.
+Last updated: 2026-12-11 (listing detection + members abroad, build "holders-v4"; Phantom signing fix "holders-v3"; Holder Verification "holders-v1"; before: Sales Feed, build "salesfeed-v1"). The full instructions are in `docs/VEXO_UPGRADE_SPEC.md`. The audit and plan are in `docs/VEXO_UPGRADE_PLAN.md`.
 On "resume": read the spec, read this file, run the syntax check and `npm test`, report, wait for OK.
 
 ## Phases
@@ -55,6 +55,16 @@ On "resume": read the spec, read this file, run the syntax check and `npm test`,
 - Commands: `npm run deploy` is needed (new `/nftradar` command), then restart.
 - Not tested for real: Discord buttons in a real server, the real AI research answer quality. Tavily itself was checked live (works).
 - Exact next action for Claude: WAIT. Fix only what the owner reports. When the owner says NFT Radar works, mark phase 3 DONE. Next planned phase: 5 (Full Web3 AI assistant), only after the owner's written OK.
+
+## Fix (2026-12-11): Holder Verification listing detection + members abroad (build "holders-v4")
+
+- Owner's report 1: members who BOUGHT a HΛVØCZ NFT (not listed) saw "Havocz: 0 held (1 listed / locked: not counted)".
+- Root cause 1 (checked on mainnet, public RPC, 2026-12-11): HΛVØCZ (Q5gf…aaxf) is a Metaplex CORE collection. Escrowless Core listings (program 2kmsy… "ListCoreV2") add FreezeDelegate(frozen) + TransferDelegate with the marketplace PDA (86QdJz…). "DelistCoreV2" and any transfer (a sale) leave both plugins on the asset with authority "Owner". The DAS indexer maps TransferDelegate(Owner) to delegated = true, delegate = the owner; holders-v1..v3 read delegated = "listed". On-chain: 974 assets without plugins, 29 really listed, 6 bought / delisted (these were the wrongly excluded ones).
+- Fix 1: classifyAsset() per token standard: Core = plugins (frozen by another address / transfer delegate to another address); pNFT = Token Record state Listed/Locked read on-chain (token account frozen is ignored); classic NFT = delegate to another address; cNFT = delegate / frozen. A delegate equal to the owner is never a listing. Unclear = counted + one log line. Admin "Check a wallet" shows a per-NFT breakdown; member "Roles refreshed" says found / counted / not counted + reason.
+- Owner's report 2: members in other countries cannot finish verification. Causes found: (a) per-IP API limits (30/min, 300/hour) blocked members behind shared carrier IPs (CGNAT); (b) the page removed the link token from the address bar, so in-app "Open in browser" / "Copy link" gave a dead page; (c) no Backpack deep link, iPad seen as desktop, no "Copy link"; (d) wallets that never answer left the page hanging; signatures in other shapes (array / base58) were refused; (e) expired / used / invalid links all had one message; (f) requests without an Origin header (some in-app browsers) were refused. Nothing depended on country, language or IP location.
+- Fix 2: limits per link (120/10 min) and per Discord user (300/10 min); a real link is never IP-limited (IP only limits made-up links); token stays in the URL; deep links Phantom / Solflare / Backpack + Copy link; 90 s connect / 120 s sign timeouts with Try again (the link is never used up by a failure; 30 connects, 8 wrong signatures per link); separate link_expired / link_used / link_invalid / wallet_taken answers; anonymous failure reports to POST /api/holders/report, logged as "[holders] page failure: <code> · stage · wallet · mobile/desktop · in-app".
+- SQL: none. Render env: nothing new. Tests: holders 45 pass; `npm test` exit 0.
+- Exact next action for Claude: WAIT for the owner's screenshots of "Check a wallet" (one listed, one unlisted wallet) and the hand tests (Phantom mobile + desktop, Solflare, Backpack).
 
 ## Fix (2026-12-11): Holder Verification signing on Phantom (build "holders-v3")
 

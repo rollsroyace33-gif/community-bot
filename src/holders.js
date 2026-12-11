@@ -7,9 +7,9 @@
 //                  plain MESSAGE (free, never a transaction). src/holdersWeb.js checks the ed25519 signature, links the
 //                  wallet to the Discord user (globally, a wallet belongs to ONE account) and calls onLinked() here.
 //   COUNTING       Helius DAS getAssetsByOwner per wallet (one call per 1,000 NFTs, cached 5 minutes), summed over ALL
-//                  wallets of the member. Only NFTs that are really in the wallet and free count: burnt, delegated or
-//                  frozen (listed escrowless / locked) NFTs do not. MPL Core listings on Magic Eden / Tensor move the
-//                  NFT to the marketplace's escrow, so they leave the wallet and do not count either.
+//                  wallets of the member. Only NFTs that are really in the wallet and not listed / locked count. The
+//                  listing signal depends on the token standard (Core plugins, pNFT Token Record, classic delegate):
+//                  see classifyAsset() (holders-v4). Escrow listings move the NFT away, so it leaves the wallet.
 //   ROLES          per server rules (collection + minimum -> role). Only the roles of THIS server's rules are ever added
 //                  or removed. Tier mode "highest" (default: one tier per collection) or "all".
 //   INSTANT        a Helius webhook (raw) on every linked wallet: a transaction of a linked wallet that touches NFTs =
@@ -229,15 +229,32 @@ async function createToken({ discordId, username, guildId, guildName, guildIcon 
     token_hash: sha256(token), discord_id: String(discordId), username: oneLine(username, 40), guild_id: String(guildId), guild_name: oneLine(guildName, 80), guild_icon: icon, expires_at: expiresAt,
   });
   check(error, 'token save');
+  rememberToken(sha256(token), now + TOKEN_TTL_MS);
   return { token, url: `${c.base}/verify?t=${token}`, expiresAt };
+}
+// links this bot made (hash -> expiry, in memory): the web page never IP-limits a request that carries one of them,
+// so members behind the same mobile-carrier address (CGNAT) never block each other
+const issuedTokens = new Map();
+function rememberToken(hash, until) {
+  issuedTokens.set(hash, until);
+  if (issuedTokens.size > 20000) for (const [k, v] of issuedTokens) if (v <= Date.now()) issuedTokens.delete(k);
+}
+const isIssuedToken = (hash) => (issuedTokens.get(hash) || 0) > Date.now();
+// -> { state: 'ok' | 'expired' | 'used' | 'unknown', row }
+async function tokenStatus(token) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(String(token || ''))) return { state: 'unknown', row: null };
+  const { data, error } = await supabase.from('holder_nonces').select('*').eq('token_hash', sha256(token)).maybeSingle();
+  check(error, 'token read');
+  if (!data) return { state: 'unknown', row: null };
+  if (data.used_at) return { state: 'used', row: data };
+  if (Date.parse(data.expires_at) <= Date.now()) return { state: 'expired', row: data };
+  rememberToken(data.token_hash, Date.parse(data.expires_at));
+  return { state: 'ok', row: data };
 }
 // the token's row while it is unused and not expired (null otherwise)
 async function activeToken(token) {
-  if (!/^[A-Za-z0-9_-]{43}$/.test(String(token || ''))) return null;
-  const { data, error } = await supabase.from('holder_nonces').select('*').eq('token_hash', sha256(token)).maybeSingle();
-  check(error, 'token read');
-  if (!data || data.used_at || Date.parse(data.expires_at) <= Date.now()) return null;
-  return data;
+  const s = await tokenStatus(token);
+  return s.state === 'ok' ? s.row : null;
 }
 async function updateToken(token, patch) {
   const { error } = await supabase.from('holder_nonces').update(patch).eq('token_hash', sha256(token));
@@ -326,71 +343,250 @@ async function das(method, params, priority) {
   }
 }
 
-// One asset from DAS -> { collection, counts, reason }. Only an NFT that is in this wallet and FREE counts:
-//   burnt                      -> no
-//   owner is not this wallet   -> no (escrow listings: MPL Core on Magic Eden / Tensor move the NFT away)
-//   ownership.delegated        -> no (escrowless listings of normal / programmable NFTs on Magic Eden and Tensor
-//                                 delegate the NFT to the marketplace)
-//   ownership.frozen           -> no (locked: escrowless listings, and also staking / other locks, see the report)
-//   MPL Core FreezeDelegate frozen, or a TransferDelegate given to another address -> no (same reasons)
-//   collection                 -> only a VERIFIED collection grouping counts (unverified ones are fakes)
+// ---------------------------------------------------------------- is an NFT listed? (holders-v4)
+// The listing signal depends on the token standard. Checked against real mainnet data on 2026-12-11:
+//
+//   METAPLEX CORE (HΛVØCZ: collection Q5gf…aaxf is an MPL Core collection). No SPL token account exists, so the
+//     truth is the asset's own plugins. An escrowless Core listing (e.g. program 2kmsy… "ListCoreV2") ADDS a
+//     FreezeDelegate { frozen: true } + a TransferDelegate, both with authority = the marketplace's address. Delisting
+//     ("DelistCoreV2") sets frozen = false and REVOKES the authorities back to "Owner"; a Core transfer (a sale) also
+//     resets them to "Owner". The plugins stay on the asset after that. Helius DAS then reports
+//     ownership.delegated = true with delegate = THE OWNER'S OWN ADDRESS (the DAS indexer maps a TransferDelegate
+//     with authority Owner to the owner). holders-v1..v3 read ownership.delegated as "listed": every NFT that was
+//     ever bought or delisted on such a marketplace was wrongly "listed / locked". On-chain on 2026-12-11: 974 assets
+//     without plugins, 29 really listed (frozen, delegate 86QdJz…), 6 bought / delisted (authority Owner, not frozen).
+//     Escrow listings (Magic Eden CoreSell, Tensor ListCore) move the asset to the marketplace: not in the wallet.
+//     -> listed / locked ONLY when FreezeDelegate.frozen = true, or a TransferDelegate belongs to another address.
+//   PROGRAMMABLE NFT (pNFT). The SPL token account is ALWAYS frozen (by design), so ownership.frozen means nothing.
+//     The truth is the Token Record account: state Listed (2) or Locked (1). It is read on-chain only for pNFTs
+//     that have a delegate (the rare case); unreadable = counted, with a log line.
+//   CLASSIC NFT (V1_NFT / LEGACY_NFT / print). Escrowless listings (Magic Eden / Tensor) put a delegate (another
+//     address) on the token account, usually + freeze. Delegate = listed. Frozen with NO delegate = unclear: counted.
+//   COMPRESSED NFT (Bubblegum). A leaf delegate that is another address = listed; frozen (Bubblegum v2) = locked.
+//   A delegate equal to the owner is NEVER a listing.
+// Anything unclear counts as HELD (a member is never refused a role on a guess), with one short log line.
+const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const ATA_PROGRAM = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
+const TOKEN_METADATA_PROGRAM = 'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s';
+const TOKEN_RECORD_KEY = 11; // mpl-token-metadata Key::TokenRecord
+const TOKEN_STATES = ['unlocked', 'locked', 'listed']; // TokenState at byte 2 of a Token Record
+
+function standardOf(a) {
+  if (a?.compression?.compressed === true) return 'compressed';
+  const i = String(a?.interface || '');
+  const ts = String(a?.content?.metadata?.token_standard || '');
+  if (i === 'MplCoreAsset') return 'core';
+  if (i === 'ProgrammableNFT' || ts === 'ProgrammableNonFungible' || ts === 'ProgrammableNonFungibleEdition') return 'pnft';
+  if (/^(V1_NFT|V2_NFT|LEGACY_NFT|V1_PRINT)$/.test(i) || ts === 'NonFungible' || ts === 'NonFungibleEdition') return 'nft';
+  return i ? i.toLowerCase() : 'unknown';
+}
+const authOf = (p) => ({ type: String(p?.authority?.type || ''), address: String(p?.authority?.address || '') });
+
+// One asset from DAS -> { collection, counts, reason, standard, frozen, delegated, delegate, listing, why, mint }
+//   reason: ok | uncertain (counted) | listed | locked | burnt | not_owner | no_collection
+//   listing: not_listed | listed | locked | escrow | uncertain | check_record (pNFT: the Token Record decides)
 function classifyAsset(a, wallet) {
-  if (!a || a.burnt) return { collection: null, counts: false, reason: 'burnt' };
+  const mintId = String(a?.id || '');
+  if (!a || a.burnt) return { collection: null, counts: false, reason: 'burnt', standard: standardOf(a), mint: mintId, listing: 'not_listed', why: 'burnt' };
   const g = (a.grouping || []).find((x) => x && x.group_key === 'collection' && x.verified !== false && x.group_value);
   const collection = g ? String(g.group_value) : null;
   const o = a.ownership || {};
-  if (String(o.owner || '') !== String(wallet)) return { collection, counts: false, reason: 'not_owner' };
-  const pl = a.plugins || {};
-  const coreFrozen = pl.freeze_delegate?.data?.frozen === true;
-  const coreDelegated = !!pl.transfer_delegate && String(pl.transfer_delegate?.authority?.type || '').toLowerCase() === 'address';
-  if (o.delegated === true || coreDelegated) return { collection, counts: false, reason: 'listed' };
-  if (o.frozen === true || coreFrozen) return { collection, counts: false, reason: 'locked' };
-  return { collection, counts: !!collection, reason: collection ? 'ok' : 'no_collection' };
+  const owner = String(o.owner || '');
+  const standard = standardOf(a);
+  const delegate = String(o.delegate || '');
+  const base = { collection, standard, mint: mintId, frozen: o.frozen === true, delegated: o.delegated === true, delegate };
+  const held = (why, listing = 'not_listed') => ({ ...base, counts: !!collection, reason: !collection ? 'no_collection' : listing === 'uncertain' ? 'uncertain' : 'ok', listing, why });
+  const out = (reason, why, listing = reason) => ({ ...base, counts: false, reason, listing, why });
+  if (owner !== String(wallet)) return out('not_owner', 'not in this wallet (moved to a marketplace escrow or sold)', 'escrow');
+  // a delegate that is another address (the owner's own address is no delegate at all)
+  const thirdParty = !!delegate && delegate !== owner;
+
+  if (standard === 'core') {
+    const pl = a.plugins;
+    if (pl && typeof pl === 'object') {
+      const fd = pl.freeze_delegate;
+      const td = pl.transfer_delegate;
+      const fa = authOf(fd);
+      const ta = authOf(td);
+      const tdOther = !!td && (ta.type === 'Address' || ta.type === 'address') && !!ta.address && ta.address !== owner;
+      base.frozen = fd?.data?.frozen === true;
+      base.delegated = tdOther;
+      base.delegate = tdOther ? ta.address : '';
+      if (fd?.data?.frozen === true && fa.type.toLowerCase() !== 'owner') {
+        // frozen by someone else: an escrowless listing when the same address can also transfer it, else a lock (staking...)
+        return tdOther && (!fa.address || fa.address === ta.address) ? out('listed', `Core: frozen + transfer delegate ${short(ta.address)} (escrowless listing)`) : out('locked', `Core: frozen by ${short(fa.address) || fa.type || 'a delegate'} (staking or another lock)`);
+      }
+      if (tdOther) return out('listed', `Core: transfer delegate ${short(ta.address)} can move it`);
+      if (fd?.data?.frozen === true) return held('Core: frozen by the owner itself (not a listing)', 'uncertain');
+      if (pl.permanent_freeze_delegate?.data?.frozen === true) return held('Core: permanent freeze by the creator (not a listing)', 'uncertain');
+      if (td || fd) return held('Core: delegate plugins back to the owner (bought or delisted), not frozen');
+      return held('Core: no freeze, no delegate');
+    }
+    // plugins missing in the DAS answer: DAS "frozen" comes only from FreezeDelegate (reliable); a delegate alone is not
+    if (o.frozen === true) return out('locked', 'Core: frozen (DAS, plugins not shown)');
+    if (thirdParty) return held(`Core: delegate ${short(delegate)} without plugin details`, 'uncertain');
+    return held('Core: not frozen');
+  }
+  if (standard === 'pnft') {
+    // the token account of a pNFT is always frozen: never a signal. Only a third-party delegate needs the Token Record.
+    if (thirdParty) return { ...held(`pNFT: delegate ${short(delegate)}, Token Record not read yet`, 'uncertain'), listing: 'check_record' };
+    return held('pNFT: no delegate (token account frozen by design)');
+  }
+  if (standard === 'nft' || standard === 'compressed') {
+    const what = standard === 'nft' ? 'NFT' : 'cNFT';
+    if (thirdParty) return out('listed', `${what}: delegate ${short(delegate)}${o.frozen === true ? ' + frozen' : ''} (escrowless listing)`);
+    if (o.frozen === true && standard === 'compressed') return out('locked', 'cNFT: frozen');
+    if (o.frozen === true) return held('NFT: frozen without a delegate (unclear)', 'uncertain');
+    return held(`${what}: no delegate`);
+  }
+  if (thirdParty || o.frozen === true) return held(`${standard}: ${thirdParty ? `delegate ${short(delegate)}` : 'frozen'} (unknown standard)`, 'uncertain');
+  return held(`${standard}: no delegate`);
 }
 
-const holdingsCache = new Map(); // wallet -> { at, counts: { collection: n }, skipped: { collection: n } }
-// a wallet's holdings per collection. fresh = ignore the 5-minute cache. Throws when Helius cannot be asked.
-async function getHoldings(wallet, { fresh = false, priority = 'refresh' } = {}) {
+// ---- program addresses (no extra library): ed25519 "is on the curve" + find_program_address, as Solana does it
+const ED_P = (1n << 255n) - 19n;
+const modp = (x) => ((x % ED_P) + ED_P) % ED_P;
+function powmod(b, e) {
+  let r = 1n;
+  b = modp(b);
+  while (e > 0n) {
+    if (e & 1n) r = (r * b) % ED_P;
+    b = (b * b) % ED_P;
+    e >>= 1n;
+  }
+  return r;
+}
+const ED_D = modp(-121665n * powmod(121666n, ED_P - 2n));
+function isOnCurve(bytes) {
+  const b = Buffer.from(bytes);
+  b[31] &= 0x7f;
+  const y = modp(BigInt(`0x${Buffer.from(b).reverse().toString('hex')}`));
+  const y2 = (y * y) % ED_P;
+  const x2 = modp((y2 - 1n) * powmod(modp(ED_D * y2 + 1n), ED_P - 2n));
+  if (x2 === 0n) return true;
+  return powmod(x2, (ED_P - 1n) / 2n) === 1n;
+}
+function findPda(seeds, programId) {
+  const prog = mint().b58decode(programId);
+  for (let bump = 255; bump >= 0; bump--) {
+    const h = crypto.createHash('sha256');
+    for (const s of seeds) h.update(s);
+    h.update(Buffer.from([bump])).update(prog).update('ProgramDerivedAddress');
+    const d = h.digest();
+    if (!isOnCurve(d)) return mint().b58encode(d);
+  }
+  throw new Error('no program address');
+}
+const pk = (s) => mint().b58decode(s);
+const ataOf = (owner, mintAddr) => findPda([pk(owner), pk(TOKEN_PROGRAM), pk(mintAddr)], ATA_PROGRAM);
+const tokenRecordOf = (mintAddr, tokenAccount) => findPda([Buffer.from('metadata'), pk(TOKEN_METADATA_PROGRAM), pk(mintAddr), Buffer.from('token_record'), pk(tokenAccount)], TOKEN_METADATA_PROGRAM);
+// Token Record bytes -> 'unlocked' | 'locked' | 'listed' | null (not a Token Record)
+function tokenRecordState(buf) {
+  if (!buf || buf.length < 3 || buf[0] !== TOKEN_RECORD_KEY) return null;
+  return TOKEN_STATES[buf[2]] || null;
+}
+// pNFTs with a delegate: read their Token Records (one RPC call per 100) and settle listed / locked / held
+async function settlePnfts(wallet, list, priority) {
+  for (let i = 0; i < list.length; i += 100) {
+    const part = list.slice(i, i + 100);
+    let values = null;
+    try {
+      const recs = part.map((x) => tokenRecordOf(x.mint, ataOf(wallet, x.mint)));
+      const r = await das('getMultipleAccounts', [recs, { encoding: 'base64' }], priority);
+      values = r?.value || null;
+    } catch (err) {
+      for (const x of part) x.why = `pNFT: delegate ${short(x.delegate)}, Token Record unreadable (${clean(err.message).slice(0, 60)}): counted`;
+    }
+    part.forEach((x, k) => {
+      if (!values) return;
+      const v = values[k];
+      const state = v?.data?.[0] ? tokenRecordState(Buffer.from(v.data[0], 'base64')) : null;
+      if (state === 'listed' || state === 'locked') Object.assign(x, { counts: false, reason: state, listing: state, why: `pNFT: Token Record state ${state === 'listed' ? 'Listed' : 'Locked'} (delegate ${short(x.delegate)})` });
+      else if (state === 'unlocked') Object.assign(x, { reason: x.collection ? 'ok' : 'no_collection', listing: 'not_listed', why: `pNFT: delegate ${short(x.delegate)} but Token Record Unlocked` });
+      else x.why = `pNFT: delegate ${short(x.delegate)}, no Token Record found: counted`;
+    });
+  }
+  for (const x of list) if (x.listing === 'check_record') x.listing = 'uncertain';
+}
+
+const holdingsCache = new Map(); // wallet -> { at, counts, skipped, found, excluded, uncertain }
+const uncertainLogged = new Map(); // wallet -> last log time (one line per wallet per 30 minutes)
+// a wallet's holdings per collection. fresh = ignore the 5-minute cache. detail = also return every classified
+// NFT (admin "Check a wallet"). Throws when Helius cannot be asked.
+//   counts[col]   NFTs that count          skipped[col]  NFTs that do not (listed / locked)
+//   found[col]    NFTs of col in the wallet excluded[col] { listed: n, locked: n }   uncertain[col] counted, unclear
+async function getHoldings(wallet, { fresh = false, priority = 'refresh', detail = false } = {}) {
   const hit = holdingsCache.get(wallet);
-  if (!fresh && hit && Date.now() - hit.at < HOLDINGS_TTL_MS) return hit;
-  const counts = {};
-  const skipped = {};
+  if (!fresh && !detail && hit && Date.now() - hit.at < HOLDINGS_TTL_MS) return hit;
+  const items = [];
   for (let page = 1; page <= DAS_MAX_PAGES; page++) {
     const r = await das('getAssetsByOwner', { ownerAddress: wallet, page, limit: DAS_PAGE }, priority);
-    const items = r?.items || [];
-    for (const a of items) {
-      const x = classifyAsset(a, wallet);
-      if (!x.collection) continue;
-      if (x.counts) counts[x.collection] = (counts[x.collection] || 0) + 1;
-      else skipped[x.collection] = (skipped[x.collection] || 0) + 1;
-    }
-    if (items.length < DAS_PAGE) break;
+    const list = r?.items || [];
+    for (const a of list) items.push(classifyAsset(a, wallet));
+    if (list.length < DAS_PAGE) break;
   }
-  const out = { at: Date.now(), counts, skipped };
+  const pending = items.filter((x) => x.listing === 'check_record' && x.collection);
+  if (pending.length) await settlePnfts(wallet, pending, priority);
+  const counts = {};
+  const skipped = {};
+  const found = {};
+  const excluded = {};
+  const uncertain = {};
+  const why = new Set();
+  for (const x of items) {
+    if (!x.collection || x.reason === 'burnt' || x.reason === 'not_owner') continue;
+    found[x.collection] = (found[x.collection] || 0) + 1;
+    if (x.counts) {
+      counts[x.collection] = (counts[x.collection] || 0) + 1;
+      if (x.listing === 'uncertain') {
+        uncertain[x.collection] = (uncertain[x.collection] || 0) + 1;
+        why.add(x.why);
+      }
+    } else {
+      skipped[x.collection] = (skipped[x.collection] || 0) + 1;
+      const e = (excluded[x.collection] ||= {});
+      e[x.reason] = (e[x.reason] || 0) + 1;
+    }
+  }
+  if (why.size && Date.now() - (uncertainLogged.get(wallet) || 0) > LOG_EVERY_MS) {
+    uncertainLogged.set(wallet, Date.now());
+    if (uncertainLogged.size > 5000) uncertainLogged.delete(uncertainLogged.keys().next().value);
+    console.log(`[holders] wallet ${short(wallet)}: ${Object.values(uncertain).reduce((s, n) => s + n, 0)} NFT(s) counted as held, status unclear: ${[...why].slice(0, 2).join('; ').slice(0, 200)}`);
+  }
+  const out = { at: Date.now(), counts, skipped, found, excluded, uncertain };
   holdingsCache.set(wallet, out);
   if (holdingsCache.size > 20000) holdingsCache.delete(holdingsCache.keys().next().value);
-  return out;
+  return detail ? { ...out, items } : out;
 }
 // every wallet of a member, summed. complete = false when a wallet could not be read (then roles are only ADDED,
 // never removed: a Helius problem must never take roles away).
 async function countsFor(wallets, { fresh = false, freshWallets = null, priority = 'refresh' } = {}) {
   const counts = {};
   const skipped = {};
+  const found = {};
+  const excluded = {};
+  const uncertain = {};
+  const add = (into, from) => {
+    for (const [k, n] of Object.entries(from || {})) into[k] = (into[k] || 0) + n;
+  };
   let complete = true;
   let error = '';
   for (const w of wallets) {
     try {
       const h = await getHoldings(w, { fresh: fresh || !!freshWallets?.has(w), priority });
-      for (const [k, n] of Object.entries(h.counts)) counts[k] = (counts[k] || 0) + n;
-      for (const [k, n] of Object.entries(h.skipped)) skipped[k] = (skipped[k] || 0) + n;
+      add(counts, h.counts);
+      add(skipped, h.skipped);
+      add(found, h.found);
+      add(uncertain, h.uncertain);
+      for (const [k, e] of Object.entries(h.excluded || {})) add((excluded[k] ||= {}), e);
     } catch (err) {
       const old = holdingsCache.get(w);
       complete = false;
       error = err.message;
-      if (old) for (const [k, n] of Object.entries(old.counts)) counts[k] = (counts[k] || 0) + n; // last known (adds only)
+      if (old) add(counts, old.counts); // last known (adds only)
     }
   }
-  return { counts, skipped, complete, error };
+  return { counts, skipped, found, excluded, uncertain, complete, error };
 }
 
 // ================================================================ rules -> roles
@@ -493,7 +689,7 @@ async function syncMember(client, guild, userId, opts = {}) {
   if (!res.complete && res.error) {
     console.error(`[holders] guild ${guildId}: holdings incomplete (${clean(res.error)}): roles only added, none removed`);
   }
-  return { status: wallets.length ? 'ok' : 'no_wallets', ...applied, counts: res.counts, skipped: res.skipped, chosen: plan.chosen, complete: res.complete, error: res.error, wallets };
+  return { status: wallets.length ? 'ok' : 'no_wallets', ...applied, counts: res.counts, skipped: res.skipped, found: res.found || {}, excluded: res.excluded || {}, uncertain: res.uncertain || {}, chosen: plan.chosen, complete: res.complete, error: res.error, wallets };
 }
 // every server with holder rules where this member is (home server first). Never throws.
 async function syncEverywhere(client, userId, opts = {}) {
@@ -966,6 +1162,33 @@ async function openAdmin(interaction) {
   return interaction.reply({ ...(await adminPayload(interaction.guild)), flags: MessageFlags.Ephemeral });
 }
 
+// admin "Check a wallet": one line per NFT of the rule collections (not counted first), as many as fit
+const STD_LABEL = { core: 'Core', pnft: 'pNFT', nft: 'NFT', compressed: 'cNFT' };
+function breakdownLine(x) {
+  const mark = !x.counts ? '❌' : x.listing === 'uncertain' ? '⚠️' : '✅';
+  const state = { not_listed: 'not listed', listed: 'LISTED', locked: 'LOCKED', uncertain: 'unclear', escrow: 'escrow' }[x.listing] || x.listing;
+  const deleg = x.delegated ? `yes ${short(x.delegate) || ''}`.trim() : 'no';
+  return `${mark} \`${short(x.mint)}\` ${STD_LABEL[x.standard] || x.standard} · frozen ${x.frozen ? 'yes' : 'no'} · delegated ${deleg} · ${state} · ${x.counts ? 'counted' : 'NOT counted'}: ${oneLine(x.why, 90)}`;
+}
+function breakdownEmbed(items, cols) {
+  const want = new Set(cols);
+  const mine = items.filter((x) => x.collection && (!want.size || want.has(x.collection)) && x.reason !== 'burnt' && x.reason !== 'not_owner');
+  const rank = (x) => (!x.counts ? 0 : x.listing === 'uncertain' ? 1 : 2);
+  mine.sort((a, b) => rank(a) - rank(b));
+  const lines = [];
+  let size = 0;
+  for (const x of mine) {
+    const l = breakdownLine(x);
+    if (size + l.length + 1 > 3700) break;
+    lines.push(l);
+    size += l.length + 1;
+  }
+  const rest = mine.length - lines.length;
+  if (rest > 0) lines.push(`… and ${rest} more, not shown (the list starts with the ones that do not count)`);
+  if (!mine.length) lines.push('No NFT of the rule collections in this wallet.');
+  return new EmbedBuilder().setTitle(`Per-NFT breakdown (${mine.length})`).setColor(0x34495e).setDescription(lines.join('\n').slice(0, 4000)).setFooter({ text: '✅ counted · ⚠️ counted, status unclear (logged) · ❌ not counted' });
+}
+
 // rule drafts between the modal and the role menu (in memory, 15 minutes)
 const drafts = new Map();
 function saveDraft(d) {
@@ -1145,19 +1368,17 @@ async function handleModal(interaction, parts) {
     const rules = await rulesOf(interaction.guildId, true);
     let h;
     try {
-      h = await getHoldings(wallet, { fresh: true, priority: 'admin' });
+      h = await getHoldings(wallet, { fresh: true, priority: 'admin', detail: true });
     } catch (err) {
       return interaction.editReply(eph(`⚠️ I could not read that wallet right now: ${clean(err.message)}`));
     }
     const st = await getSettings(interaction.guildId);
     const plan = desiredRoles(rules, h.counts, st.tier_mode);
     const cols = [...new Set(rules.map((r) => r.collection))];
-    const lines = cols.map((col) => {
-      const nm = rules.find((r) => r.collection === col)?.collection_name || short(col);
-      return `**${nm}**: ${h.counts[col] || 0} counted${h.skipped[col] ? ` (+${h.skipped[col]} listed / locked, not counted)` : ''}`;
-    });
+    const lines = cols.map((col) => collectionLine(rules, col, h));
     const owner = await ownerOf(wallet).catch(() => null);
-    return interaction.editReply(eph([`🔎 \`${wallet}\` (check only, nothing was assigned)`, owner ? `Linked to: <@${owner}>` : 'Not linked to any Discord account.', ...lines, '', plan.chosen.length ? `Would get: ${plan.chosen.map((r) => `<@&${r.role_id}> (${r.name})`).join(', ')}` : 'Would get: **no holder role**.'].join('\n')));
+    const content = [`🔎 \`${wallet}\` (check only, nothing was assigned)`, owner ? `Linked to: <@${owner}>` : 'Not linked to any Discord account.', ...lines, '', plan.chosen.length ? `Would get: ${plan.chosen.map((r) => `<@&${r.role_id}> (${r.name})`).join(', ')}` : 'Would get: **no holder role**.'].join('\n');
+    return interaction.editReply({ ...eph(content), embeds: [breakdownEmbed(h.items || [], cols)] });
   }
   const ruleId = kind === 'edit' ? Number(arg) : null;
   let current = null;
@@ -1192,16 +1413,25 @@ function cooldownLeft(userId, now = Date.now()) {
 }
 const verifyRow = () => new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('hv:verify').setLabel('Verify Holder').setEmoji('🛡️').setStyle(ButtonStyle.Success));
 
+// "Havocz: 3 found · 2 counted · 1 not counted (1 listed for sale)"
+function collectionLine(rules, col, r) {
+  const nm = oneLine(rules.find((x) => x.collection === col)?.collection_name || short(col), 40);
+  const counted = r.counts?.[col] || 0;
+  const notCounted = r.skipped?.[col] || 0;
+  const found = Math.max(r.found?.[col] || 0, counted + notCounted);
+  const ex = r.excluded?.[col] || {};
+  const why = [ex.listed ? `${ex.listed} listed for sale` : '', ex.locked ? `${ex.locked} locked (staked / frozen)` : ''].filter(Boolean).join(', ');
+  return `**${nm}**: ${found} found · **${counted} counted**${notCounted ? ` · ${notCounted} not counted (${why || 'listed / locked'})` : ''}`;
+}
 function resultText(guild, r) {
   if (r.status === 'no_rules') return 'This server has no holder roles set up yet.';
   if (r.status === 'not_member') return 'I could not find you in this server.';
   const lines = [];
   lines.push(`👛 Linked wallets: **${(r.wallets || []).length}**`);
   const rules = r.rules || [];
-  for (const col of [...new Set(rules.map((x) => x.collection))]) {
-    const nm = rules.find((x) => x.collection === col)?.collection_name || short(col);
-    lines.push(`**${nm}**: ${r.counts?.[col] || 0} held${r.skipped?.[col] ? ` (${r.skipped[col]} listed / locked: not counted)` : ''}`);
-  }
+  const cols = [...new Set(rules.map((x) => x.collection))];
+  for (const col of cols) lines.push(collectionLine(rules, col, r));
+  if (cols.some((c) => r.skipped?.[c])) lines.push('*Listed or locked NFTs do not count. Delist / unstake and they count again within a minute (or press Refresh Roles).*');
   lines.push(r.chosen?.length ? `Your holder roles: ${r.chosen.map((x) => `<@&${x.role_id}>`).join(', ')}` : 'You do not reach a holder tier here yet.');
   if (r.added?.length) lines.push(`➕ Added: ${r.added.map((id) => `<@&${id}>`).join(', ')}`);
   if (r.removed?.length) lines.push(`➖ Removed: ${r.removed.map((id) => `<@&${id}>`).join(', ')}`);
@@ -1240,7 +1470,8 @@ async function handleComponent(interaction) {
             '• **Never** enter a seed phrase or private key. Vexo never asks for them.',
             `• Check the address bar: it must be **${c.domain}**.`,
             '',
-            '📱 On a phone: tap the button, then choose **Open in Phantom / Solflare** on the page (or copy the link into your wallet app\'s browser).',
+            '📱 On a phone: tap the button, then **Open in Phantom / Solflare / Backpack** on the page. Discord\'s own browser has no wallet. Or long-press the button, copy the link and paste it in your wallet app\'s browser.',
+            '🔁 If signing fails or you cancel, press **Try again** on the page: the same link keeps working for 10 minutes.',
             wallets.length ? `\nYou already have ${wallets.length} wallet(s) linked: this adds another one.` : '',
           ].join('\n')
         );
@@ -1353,6 +1584,8 @@ module.exports = {
   setupLine,
   // used by the web page (src/holdersWeb.js)
   activeToken,
+  tokenStatus,
+  isIssuedToken,
   updateToken,
   consumeToken,
   buildMessage,
@@ -1366,6 +1599,14 @@ module.exports = {
   MAX_WALLETS_PER_USER,
   // pure helpers + constants (tests)
   classifyAsset,
+  standardOf,
+  isOnCurve,
+  findPda,
+  ataOf,
+  tokenRecordOf,
+  tokenRecordState,
+  collectionLine,
+  breakdownLine,
   desiredRoles,
   applyRoles,
   roleProblem,
@@ -1404,6 +1645,8 @@ module.exports = {
       lastUserCheck.clear();
       refreshPresses.clear();
       linkPresses.clear();
+      issuedTokens.clear();
+      uncertainLogged.clear();
       drafts.clear();
       lastLog.clear();
       budget.day = '';

@@ -137,6 +137,19 @@ let dasCalls = 0;
 const hookCalls = [];
 let hooks = []; // webhooks on the fake Helius account
 const nft = (owner, collection, extra = {}) => ({ id: addr(Math.random()), interface: 'MplCoreAsset', burnt: false, grouping: [{ group_key: 'collection', group_value: collection }], ownership: { owner, frozen: false, delegated: false, delegate: null }, ...extra });
+// MPL Core shapes as Helius DAS returns them, from the real HΛVØCZ assets on mainnet (2026-12-11):
+//   listed   = escrowless "ListCoreV2": FreezeDelegate frozen + TransferDelegate, both the marketplace's address
+//   delisted = "DelistCoreV2" or a sale: the plugins stay, authority back to Owner, not frozen. DAS maps a
+//              TransferDelegate with authority Owner to delegated: true, delegate = THE OWNER (the holders-v1..v3 bug)
+const MKT = addr('marketplace-pda-86QdJz');
+const STAKE = addr('staking-program');
+const coreListed = (w, extra = {}) => nft(w, COLL, { ownership: { owner: w, frozen: true, delegated: true, delegate: MKT }, plugins: { freeze_delegate: { index: 0, authority: { type: 'Address', address: MKT }, data: { frozen: true } }, transfer_delegate: { index: 1, authority: { type: 'Address', address: MKT }, data: {} } }, ...extra });
+const coreDelisted = (w, extra = {}) => nft(w, COLL, { ownership: { owner: w, frozen: false, delegated: true, delegate: w }, plugins: { freeze_delegate: { index: 0, authority: { type: 'Owner', address: null }, data: { frozen: false } }, transfer_delegate: { index: 1, authority: { type: 'Owner', address: null }, data: {} } }, ...extra });
+const coreStaked = (w) => nft(w, COLL, { ownership: { owner: w, frozen: true, delegated: false, delegate: null }, plugins: { freeze_delegate: { authority: { type: 'Address', address: STAKE }, data: { frozen: true } } } });
+const pnft = (w, delegate = null) => nft(w, COLL, { interface: 'ProgrammableNFT', content: { metadata: { token_standard: 'ProgrammableNonFungible' } }, ownership: { owner: w, frozen: true, delegated: !!delegate, delegate } });
+const chainAccounts = {}; // address -> Buffer (Token Records for the fake getMultipleAccounts)
+let accountsDown = false;
+const tokenRecord = (state) => Buffer.from([11, 255, state, 0, 0, 0]); // Key::TokenRecord, bump, TokenState
 global.fetch = async (url, opts = {}) => {
   const u = String(url);
   const ok = (body) => ({ ok: true, status: 200, json: async () => body, text: async () => JSON.stringify(body) });
@@ -164,6 +177,10 @@ global.fetch = async (url, opts = {}) => {
       const all = assetsByOwner[body.params.ownerAddress] || [];
       const page = body.params.page;
       return ok({ result: { items: all.slice((page - 1) * 1000, page * 1000), total: all.length } });
+    }
+    if (body.method === 'getMultipleAccounts') {
+      if (accountsDown) return { ok: false, status: 503, json: async () => ({}), text: async () => '' };
+      return ok({ result: { value: body.params[0].map((a) => (chainAccounts[a] ? { data: [chainAccounts[a].toString('base64'), 'base64'], owner: 'metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s' } : null)) } });
     }
     if (body.method === 'getAsset') {
       if (body.params.id === COLL) return ok({ result: { interface: 'MplCoreCollection', content: { metadata: { name: 'Havocz' } } } });
@@ -252,6 +269,8 @@ async function reset() {
   dbDown = false;
   await guilds.load();
   for (const k of Object.keys(assetsByOwner)) delete assetsByOwner[k];
+  for (const k of Object.keys(chainAccounts)) delete chainAccounts[k];
+  accountsDown = false;
   dasDown = false;
   dasCalls = 0;
   hooks = [];
@@ -463,7 +482,7 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     assert.equal((await verifyFlow(kp, { uid: U1 })).verify.status, 200);
     const second = await verifyFlow(kp, { uid: U2 });
     assert.equal(second.verify.status, 409);
-    assert.match(second.verify.json.error, /already linked to another Discord account/);
+    assert.match(second.verify.json.error, /already linked to a DIFFERENT Discord account/);
     assert.equal(tables.holder_wallet_links.length, 1);
     assert.equal(tables.holder_wallet_links[0].discord_id, U1);
     assert.ok(!tables.holder_nonces.find((x) => x.discord_id === U2).used_at, 'the refused link is not used up');
@@ -495,8 +514,8 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     const w = addr('wallet-x');
     const cases = [
       [nft(w, COLL), true],
-      [nft(w, COLL, { ownership: { owner: w, delegated: true, delegate: addr('me') } }), false], // escrowless listing (ME / Tensor legacy, pNFT)
-      [nft(w, COLL, { ownership: { owner: w, frozen: true } }), false], // locked
+      [nft(w, COLL, { interface: 'V1_NFT', ownership: { owner: w, delegated: true, delegate: addr('me') } }), false], // escrowless listing of a classic NFT
+      [nft(w, COLL, { ownership: { owner: w, frozen: true } }), false], // Core, frozen (DAS frozen = FreezeDelegate only)
       [nft(w, COLL, { burnt: true }), false],
       [nft(addr('escrow'), COLL), false], // moved to a marketplace escrow (MPL Core listings)
       [nft(w, COLL, { plugins: { freeze_delegate: { data: { frozen: true }, authority: { type: 'Address', address: addr('stake') } } } }), false],
@@ -699,10 +718,10 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     assert.equal(tables.holder_rules.length, 2);
     // Check a wallet: shows what it WOULD get, changes nothing
     const w = addr('check-me');
-    assetsByOwner[w] = [nft(w, COLL), nft(w, COLL, { ownership: { owner: w, delegated: true } })];
+    assetsByOwner[w] = [nft(w, COLL), coreListed(w)];
     const chk = modal('hv:m:check', { wallet: w });
     await holders.handleComponent(chk);
-    assert.match(said(chk), /1 counted \(\+1 listed \/ locked, not counted\)/);
+    assert.match(said(chk), /2 found · \*\*1 counted\*\* · 1 not counted \(1 listed for sale\)/);
     assert.match(said(chk), /Would get: <@&role-holder>/);
     assert.equal(tables.holder_wallet_links.length, 0);
   });
@@ -847,28 +866,287 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     assert.equal((await request('GET', '/api/holders/session')).status, 405);
     assert.equal((await request('POST', '/api/holders/session', { body: 'x'.repeat(20000) })).status, 413);
   });
-  await test('rate limits: per IP on the API, per token', async () => {
+  await test('rate limits: made-up links from one IP are refused after a while; the limiter itself', async () => {
     await reset();
     web._test.buckets.clear();
+    const [max] = web._test.LIMITS.badIp;
     let last;
-    for (let i = 0; i < 31; i++) last = await request('POST', '/api/holders/session', { body: { t: 'B'.repeat(43) }, headers: { 'x-forwarded-for': '203.0.113.9' } });
+    for (let i = 0; i <= max; i++) last = await request('POST', '/api/holders/session', { body: { t: addr(`fake${i}`).slice(0, 43).padEnd(43, 'x') }, headers: { 'x-forwarded-for': '203.0.113.9' } });
     assert.equal(last.status, 429);
+    assert.equal(last.json.code, 'rate_limited');
     web._test.buckets.clear();
     assert.equal(web._test.limited('tok:x', 2, 60000), false);
     assert.equal(web._test.limited('tok:x', 2, 60000), false);
     assert.equal(web._test.limited('tok:x', 2, 60000), true);
     web._test.buckets.clear();
   });
-  await test('too many wrong signatures lock the link (5 tries)', async () => {
+  await test(`too many WRONG signatures lock the link (${web._test.MAX_ATTEMPTS} tries)`, async () => {
     await reset();
     web._test.buckets.clear();
     const kp = keypair();
     const t = await newToken();
     const ch = await request('POST', '/api/holders/challenge', { body: { t, wallet: kp.address } });
-    for (let i = 0; i < 5; i++) await request('POST', '/api/holders/verify', { body: { t, wallet: kp.address, signature: keypair().sign(ch.json.message).toString('base64') } });
+    for (let i = 0; i < web._test.MAX_ATTEMPTS; i++) await request('POST', '/api/holders/verify', { body: { t, wallet: kp.address, signature: keypair().sign(ch.json.message).toString('base64') } });
     const v = await request('POST', '/api/holders/verify', { body: { t, wallet: kp.address, signature: kp.sign(ch.json.message).toString('base64') } });
     assert.equal(v.status, 429);
     web._test.buckets.clear();
+  });
+
+  console.log('== 10. holders-v4: listing detection per token standard ==');
+  const cls = (a, w) => holders.classifyAsset(a, w);
+  await test('Metaplex Core (HΛVØCZ): listed / staked do not count; bought or delisted (plugins back to Owner) DO count', async () => {
+    const w = addr('core-wallet');
+    const listed = cls(coreListed(w), w);
+    assert.deepEqual([listed.standard, listed.counts, listed.reason, listed.listing], ['core', false, 'listed', 'listed']);
+    assert.match(listed.why, /escrowless listing/);
+    const delisted = cls(coreDelisted(w), w);
+    assert.deepEqual([delisted.counts, delisted.reason, delisted.listing, delisted.delegated, delisted.frozen], [true, 'ok', 'not_listed', false, false], 'THE BUG: DAS says delegated=true, delegate=owner: not a listing');
+    const staked = cls(coreStaked(w), w);
+    assert.deepEqual([staked.counts, staked.reason], [false, 'locked']);
+    assert.equal(cls(nft(w, COLL), w).counts, true, 'no plugins');
+    // transfer delegate to another address without freeze: listed
+    assert.equal(cls(nft(w, COLL, { plugins: { transfer_delegate: { authority: { type: 'Address', address: MKT } } } }), w).reason, 'listed');
+    // transfer delegate "Address" that is the owner itself: not a listing
+    assert.equal(cls(nft(w, COLL, { plugins: { transfer_delegate: { authority: { type: 'Address', address: w } } } }), w).counts, true);
+    // frozen by the owner itself / permanent creator freeze: counted (not a listing), marked unclear
+    const own = cls(nft(w, COLL, { plugins: { freeze_delegate: { authority: { type: 'Owner' }, data: { frozen: true } } } }), w);
+    assert.deepEqual([own.counts, own.listing], [true, 'uncertain']);
+    assert.deepEqual([cls(nft(w, COLL, { plugins: { permanent_freeze_delegate: { authority: { type: 'Address', address: STAKE } , data: { frozen: true } } } }), w).counts], [true]);
+    // DAS without plugin details: delegate = owner -> counted; delegate = someone else -> counted but unclear; frozen -> locked
+    assert.equal(cls(nft(w, COLL, { ownership: { owner: w, delegated: true, delegate: w } }), w).reason, 'ok');
+    assert.equal(cls(nft(w, COLL, { ownership: { owner: w, delegated: true, delegate: MKT } }), w).reason, 'uncertain');
+    assert.equal(cls(nft(w, COLL, { ownership: { owner: w, frozen: true } }), w).reason, 'locked');
+    // escrow listing (Magic Eden CoreSell / Tensor ListCore): the NFT is not in the wallet
+    assert.deepEqual([cls(nft(MKT, COLL), w).counts, cls(nft(MKT, COLL), w).listing], [false, 'escrow']);
+  });
+  await test('the reported bug, end to end: a member who BOUGHT a Core NFT gets the role and "1 found · 1 counted"', async () => {
+    await reset();
+    role(guildHome, 'role-holder');
+    rule(HOME, 'Holder', COLL, 1, 'role-holder');
+    const m = addMember(guildHome, U1);
+    const w = addr('buyer');
+    tables.holder_wallet_links.push({ id: nextId++, discord_id: U1, wallet: w });
+    assetsByOwner[w] = [coreDelisted(w)];
+    const it = interaction(guildHome, 'hv:refresh');
+    await holders.handleComponent(it);
+    const text = said(it);
+    assert.ok(m.has('role-holder'), 'role given');
+    assert.match(text, /Havocz\*\*: 1 found · \*\*1 counted\*\*/);
+    assert.ok(!/not counted/.test(text), text);
+    assert.match(text, /Your holder roles: <@&role-holder>/);
+  });
+  await test('Core: listing removes the role, delisting brings it back; member text names found / counted / excluded + reason', async () => {
+    await reset();
+    role(guildHome, 'role-holder');
+    rule(HOME, 'Holder', COLL, 1, 'role-holder');
+    const m = addMember(guildHome, U1);
+    const w = addr('lister');
+    tables.holder_wallet_links.push({ id: nextId++, discord_id: U1, wallet: w });
+    const a = coreDelisted(w);
+    assetsByOwner[w] = [a, coreStaked(w)];
+    await holders.syncMember(client, guildHome, U1, { fresh: true });
+    assert.ok(m.has('role-holder'));
+    const listedNow = coreListed(w, { id: a.id });
+    assetsByOwner[w] = [listedNow, coreStaked(w)];
+    const r = await holders.syncMember(client, guildHome, U1, { fresh: true });
+    assert.ok(!m.has('role-holder'), 'listed: role removed');
+    r.rules = tables.holder_rules;
+    assert.equal(holders.collectionLine(tables.holder_rules, COLL, r), '**Havocz**: 2 found · **0 counted** · 2 not counted (1 listed for sale, 1 locked (staked / frozen))');
+    assetsByOwner[w] = [coreDelisted(w, { id: a.id }), coreStaked(w)];
+    await holders.syncMember(client, guildHome, U1, { fresh: true });
+    assert.ok(m.has('role-holder'), 'delisted: role back');
+  });
+  await test('pNFT: the always-frozen token account is ignored; a delegate is settled by the on-chain Token Record', async () => {
+    await reset();
+    const w = 'EVvkoxurtifh1rtC5rW91MD3wqxP9f4PZqKXWdkWBoVK';
+    const plain = pnft(w);
+    assert.deepEqual([cls(plain, w).standard, cls(plain, w).counts, cls(plain, w).reason], ['pnft', true, 'ok'], 'frozen by design: still counted');
+    assert.equal(cls(pnft(w, w), w).counts, true, 'delegate = owner: counted');
+    const listed = pnft(w, MKT);
+    const locked = pnft(w, STAKE);
+    const unlocked = pnft(w, addr('some-delegate'));
+    const unknown = pnft(w, addr('no-record'));
+    chainAccounts[holders.tokenRecordOf(listed.id, holders.ataOf(w, listed.id))] = tokenRecord(2);
+    chainAccounts[holders.tokenRecordOf(locked.id, holders.ataOf(w, locked.id))] = tokenRecord(1);
+    chainAccounts[holders.tokenRecordOf(unlocked.id, holders.ataOf(w, unlocked.id))] = tokenRecord(0);
+    assetsByOwner[w] = [plain, listed, locked, unlocked, unknown];
+    const lines = [];
+    const orig = console.log;
+    console.log = (s) => lines.push(String(s));
+    let h;
+    try {
+      h = await holders.getHoldings(w, { fresh: true, detail: true });
+    } finally {
+      console.log = orig;
+    }
+    const by = (a) => h.items.find((x) => x.mint === a.id);
+    assert.deepEqual([by(listed).counts, by(listed).reason], [false, 'listed']);
+    assert.deepEqual([by(locked).counts, by(locked).reason], [false, 'locked']);
+    assert.deepEqual([by(unlocked).counts, by(unlocked).listing], [true, 'not_listed']);
+    assert.deepEqual([by(unknown).counts, by(unknown).listing], [true, 'uncertain'], 'no record: counted, never refused on a guess');
+    assert.equal(h.counts[COLL], 3);
+    assert.deepEqual(h.excluded[COLL], { listed: 1, locked: 1 });
+    assert.equal(lines.filter((l) => /counted as held, status unclear/.test(l)).length, 1, 'one short log line');
+    assert.ok(!lines.join('').includes(w), 'the log line has no full wallet address');
+    // the RPC that reads Token Records fails: every delegated pNFT counts (nothing is taken away on an error)
+    accountsDown = true;
+    const h2 = await holders.getHoldings(w, { fresh: true });
+    assert.equal(h2.counts[COLL], 5);
+  });
+  await test('classic NFT and compressed NFT: a delegate (another address) = listed; frozen alone = unclear (counted)', async () => {
+    const w = addr('classic');
+    const classic = (o) => nft(w, COLL, { interface: 'V1_NFT', ownership: { owner: w, frozen: false, delegated: false, delegate: null, ...o } });
+    const cnft = (o) => nft(w, COLL, { interface: 'V1_NFT', compression: { compressed: true }, ownership: { owner: w, frozen: false, delegated: false, delegate: null, ...o } });
+    assert.equal(cls(classic({}), w).standard, 'nft');
+    assert.equal(cls(classic({}), w).counts, true);
+    assert.equal(cls(classic({ delegated: true, delegate: MKT, frozen: true }), w).reason, 'listed');
+    assert.equal(cls(classic({ delegated: true, delegate: MKT }), w).reason, 'listed');
+    assert.equal(cls(classic({ delegated: true, delegate: w }), w).counts, true);
+    assert.deepEqual([cls(classic({ frozen: true }), w).counts, cls(classic({ frozen: true }), w).listing], [true, 'uncertain']);
+    assert.equal(cls(cnft({}), w).standard, 'compressed');
+    assert.equal(cls(cnft({ delegated: true, delegate: MKT }), w).reason, 'listed');
+    assert.equal(cls(cnft({ frozen: true }), w).reason, 'locked');
+    assert.equal(cls(cnft({}), w).counts, true);
+  });
+  await test('program addresses: the derived token account equals a REAL mainnet account; Token Record parsing', async () => {
+    // owner EVvk…BoVK, mint 3tME…nvQq -> token account 8c3j…jQ9 (read from mainnet 2026-12-11)
+    assert.equal(holders.ataOf('EVvkoxurtifh1rtC5rW91MD3wqxP9f4PZqKXWdkWBoVK', '3tMEU8kJeUwMzg5SnPuCBdQtH3HKDgi5wsz7zA2mnvQq'), '8c3jEUL9HzDwjMM6MvVEtoiYXSrXNBSqxmSKZkJcjQ9');
+    assert.equal(holders.isOnCurve(require(src('mintFeed.js')).b58decode('EVvkoxurtifh1rtC5rW91MD3wqxP9f4PZqKXWdkWBoVK')), true, 'a wallet is on the curve');
+    assert.equal(holders.isOnCurve(require(src('mintFeed.js')).b58decode('8c3jEUL9HzDwjMM6MvVEtoiYXSrXNBSqxmSKZkJcjQ9')), false, 'a program address is not');
+    assert.equal(holders.tokenRecordState(tokenRecord(2)), 'listed');
+    assert.equal(holders.tokenRecordState(tokenRecord(1)), 'locked');
+    assert.equal(holders.tokenRecordState(tokenRecord(0)), 'unlocked');
+    assert.equal(holders.tokenRecordState(Buffer.from([4, 0, 2])), null, 'not a Token Record');
+  });
+  await test('admin "Check a wallet": a per-NFT breakdown (short mint, standard, frozen, delegated, delegate, state, counted + reason)', async () => {
+    await reset();
+    rule(HOME, 'Holder', COLL, 1, 'role-holder');
+    const w = addr('check-breakdown');
+    const l = coreListed(w);
+    const d = coreDelisted(w);
+    assetsByOwner[w] = [d, l, nft(w, COLL2)];
+    const it = interaction(guildHome, 'hv:m:check', { admin: true });
+    it.isModalSubmit = () => true;
+    it.fields = { getTextInputValue: () => w };
+    await holders.handleComponent(it);
+    const embed = it.out.at(-1).embeds[0].toJSON();
+    const lines = embed.description.split('\n');
+    assert.equal(lines.length, 2, 'only NFTs of the rule collections');
+    assert.ok(lines[0].startsWith('❌'), 'not counted first');
+    const short4 = (s) => `${s.slice(0, 4)}…${s.slice(-4)}`;
+    assert.ok(lines[0].includes(short4(l.id)) && /Core · frozen yes · delegated yes .+ · LISTED · NOT counted: Core: frozen \+ transfer delegate/.test(lines[0]), lines[0]);
+    assert.ok(lines[1].includes(short4(d.id)) && /✅ .+ Core · frozen no · delegated no · not listed · counted: Core: delegate plugins back to the owner/.test(lines[1]), lines[1]);
+    assert.equal(tables.holder_wallet_links.length, 0, 'nothing assigned');
+  });
+
+  console.log('== 11. holders-v4: members abroad / shared IPs / clear errors ==');
+  await test('CGNAT: 40 members behind ONE IP all verify; made-up links from that IP never block a real link', async () => {
+    await reset();
+    rule(HOME, 'Holder', COLL, 1, 'role-holder');
+    const ip = { 'x-forwarded-for': '100.64.0.7' };
+    for (let i = 0; i < 40; i++) {
+      const uid = String(600000000000000000n + BigInt(i));
+      const kp = keypair();
+      const t = await newToken(uid);
+      assert.equal((await request('POST', '/api/holders/session', { body: { t }, headers: ip })).status, 200);
+      const ch = await request('POST', '/api/holders/challenge', { body: { t, wallet: kp.address }, headers: ip });
+      assert.equal(ch.status, 200, `member ${i}`);
+      const v = await request('POST', '/api/holders/verify', { body: { t, wallet: kp.address, message: ch.json.message, signature: kp.sign(ch.json.message).toString('base64') }, headers: ip });
+      assert.equal(v.status, 200, `member ${i}: ${v.text}`);
+    }
+    // someone on the same IP sends made-up links until the IP is flagged
+    for (let i = 0; i <= web._test.LIMITS.badIp[0]; i++) await request('POST', '/api/holders/session', { body: { t: 'Z'.repeat(42) + String(i % 10) }, headers: ip });
+    assert.equal((await request('POST', '/api/holders/session', { body: { t: 'Y'.repeat(43) }, headers: ip })).status, 429, 'made-up links: refused');
+    const t = await newToken(U2);
+    assert.equal((await request('POST', '/api/holders/session', { body: { t }, headers: ip })).status, 200, 'a real link from the same IP: works');
+    // even after a restart (the bot no longer remembers the link): still looked up and allowed
+    holders._test.reset();
+    holders._test.setClient(client);
+    assert.equal((await request('POST', '/api/holders/session', { body: { t }, headers: ip })).status, 200, 'after restart: works');
+  });
+  await test('rate limits are per LINK and per DISCORD USER: one busy link / user never affects another', async () => {
+    await reset();
+    const ip = { 'x-forwarded-for': '100.64.0.8' };
+    const t1 = await newToken(U1);
+    const t2 = await newToken(U2);
+    const [max] = web._test.LIMITS.token;
+    let last;
+    for (let i = 0; i <= max; i++) last = await request('POST', '/api/holders/session', { body: { t: t1 }, headers: ip });
+    assert.equal(last.status, 429);
+    assert.equal(last.json.code, 'rate_limited');
+    assert.equal((await request('POST', '/api/holders/session', { body: { t: t2 }, headers: ip })).status, 200, 'another link on the same IP');
+    // per user: all links of one Discord user together
+    web._test.buckets.clear();
+    web._test.buckets.set(`user:${U1}`, { count: web._test.LIMITS.user[0], reset: Date.now() + 60000 });
+    const t3 = await newToken(U1);
+    assert.equal((await request('POST', '/api/holders/session', { body: { t: t3 }, headers: ip })).status, 429);
+    assert.equal((await request('POST', '/api/holders/session', { body: { t: t2 }, headers: ip })).status, 200, 'other user unaffected');
+  });
+  await test('link states have separate answers + codes: expired / already used / not valid / wallet of another account', async () => {
+    await reset();
+    rule(HOME, 'Holder', COLL, 1, 'role-holder');
+    const kp = keypair();
+    const done = await verifyFlow(kp, { uid: U1 });
+    const used = await request('POST', '/api/holders/session', { body: { t: done.t } });
+    assert.deepEqual([used.status, used.json.code], [410, 'link_used']);
+    assert.match(used.json.error, /already used/);
+    const t = await newToken(U2);
+    tables.holder_nonces.find((r) => r.token_hash === holders.sha256(t)).expires_at = new Date(Date.now() - 1000).toISOString();
+    const exp = await request('POST', '/api/holders/session', { body: { t } });
+    assert.deepEqual([exp.status, exp.json.code], [410, 'link_expired']);
+    assert.match(exp.json.error, /expired/);
+    const bad = await request('POST', '/api/holders/session', { body: { t: 'Q'.repeat(43) } });
+    assert.deepEqual([bad.status, bad.json.code], [410, 'link_invalid']);
+    const taken = await verifyFlow(kp, { uid: U2 });
+    assert.deepEqual([taken.verify.status, taken.verify.json.code], [409, 'wallet_taken']);
+    assert.match(taken.verify.json.error, /DIFFERENT Discord account/);
+  });
+  await test('a failed signature never uses up the link: "Try again" with the same link works', async () => {
+    await reset();
+    const kp = keypair();
+    const t = await newToken();
+    const ch = await request('POST', '/api/holders/challenge', { body: { t, wallet: kp.address } });
+    const wrong = await request('POST', '/api/holders/verify', { body: { t, wallet: kp.address, message: ch.json.message, signature: keypair().sign(ch.json.message).toString('base64') } });
+    assert.deepEqual([wrong.status, wrong.json.code], [400, 'bad_signature']);
+    const garbage = await request('POST', '/api/holders/verify', { body: { t, wallet: kp.address, message: ch.json.message, signature: 'not-a-signature' } });
+    assert.equal(garbage.status, 400);
+    const ok = await request('POST', '/api/holders/verify', { body: { t, wallet: kp.address, message: ch.json.message, signature: kp.sign(ch.json.message).toString('base64') } });
+    assert.equal(ok.status, 200, ok.text);
+  });
+  await test('Origin: missing (some in-app browsers) is accepted, another site or "null" is refused', async () => {
+    await reset();
+    const t = await newToken();
+    assert.equal((await request('POST', '/api/holders/session', { body: { t }, headers: { origin: null } })).status, 200);
+    assert.equal((await request('POST', '/api/holders/session', { body: { t }, headers: { origin: 'null' } })).status, 403);
+    assert.equal((await request('POST', '/api/holders/session', { body: { t }, headers: { origin: 'https://evil.example.com' } })).status, 403);
+    assert.equal((await request('POST', '/api/holders/session', { body: { t }, headers: { host: `${DOMAIN}:443` } })).status, 200, 'Host with :443');
+  });
+  await test('anonymous failure report: one short log line, known codes only, never a token or a wallet address', async () => {
+    await reset();
+    const lines = [];
+    const orig = console.log;
+    console.log = (s) => lines.push(String(s));
+    const t = await newToken();
+    const w = keypair().address;
+    try {
+      const r = await request('POST', '/api/holders/report', { body: { code: 'user_rejected', stage: 'sign', wallet: 'Phantom', mobile: true, inapp: 'discord', t, address: w } });
+      assert.equal(r.status, 204);
+      await request('POST', '/api/holders/report', { body: { code: 'evil<script>', stage: 'sign' } });
+      await request('POST', '/api/holders/report', { body: { code: 'no_wallet_found', stage: 'load', wallet: w } });
+    } finally {
+      console.log = orig;
+    }
+    const mine = lines.filter((l) => l.includes('page failure'));
+    assert.deepEqual(mine, ['[holders] page failure: user_rejected · stage sign · wallet phantom · mobile · in-app discord', '[holders] page failure: no_wallet_found · stage load · wallet other · desktop · in-app ?']);
+    assert.ok(!lines.join('\n').includes(t) && !lines.join('\n').includes(w));
+  });
+  await test('the page: keeps the link in the address bar, deep links for Phantom / Solflare / Backpack, timeouts, failure codes', async () => {
+    const page = fs.readFileSync(path.join(__dirname, '..', 'public/verify.js'), 'utf8');
+    assert.ok(!/replaceState/.test(page), 'the token is not removed from the address bar (in-app "Open in browser" needs it)');
+    for (const s of ['https://phantom.app/ul/browse/', 'https://solflare.com/ul/v1/browse/', 'https://backpack.app/ul/v1/browse/', 'SIGN_TIMEOUT_MS', 'CONNECT_TIMEOUT_MS', "'/api/holders/report'", 'keepalive', 'no_wallet_found', 'user_rejected', 'network_error', 'link_invalid', 'link_(expired|used|invalid)']) assert.ok(page.includes(s), s);
+    assert.ok(!/geolocation|navigator\.language|Intl\.|timeZone|toLocale/.test(page), 'nothing depends on country, language or time zone');
+    const webSrc = fs.readFileSync(path.join(__dirname, '..', 'src/holdersWeb.js'), 'utf8');
+    assert.ok(!/accept-language|cf-ipcountry|geo/i.test(webSrc.replace(/geolocation=\(\)/, '')), 'the server does not look at country / language headers');
   });
 
   console.log('== 9. Never a transaction ==');
