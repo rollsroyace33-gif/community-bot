@@ -44,6 +44,8 @@ const KEYS = {
   // wallet submissions (src/wallets.js): the panel channel (members only press the button) and a PRIVATE log channel
   wallet: { name: 'wallet-submit', aliases: ['submit-wallet', 'wallet-submission'], anywhere: true, readOnly: true, topic: 'Press "Submit Wallet" to submit your public Solana wallet address. Never share your seed phrase or private key.' },
   walletLog: { name: 'wallet-log', aliases: ['wallet-logs'], anywhere: true, private: true, topic: 'Private: wallet submissions (shows wallet addresses). Admins and the bot only.' },
+  // holder verification (src/holders.js): the "Verify Holder" panel (members only press the buttons)
+  holder: { name: 'holder-verify', aliases: ['verify-holder', 'holder-verification'], anywhere: true, readOnly: true, topic: 'Press "Verify Holder" to link your wallet and get your holder roles. Vexo never asks for your seed phrase or a transaction.' },
 };
 // Raise this number whenever a channel is added to KEYS. A server whose saved number is lower gets the new
 // channels ONCE at the next bot start (upgradeExisting below), without its admin having to run /setup.
@@ -245,7 +247,7 @@ async function upgradeExisting(client) {
 // ---------------------------------------------------------------- HΛVØCZ: "Create missing channels" (button only)
 // Never called automatically (not on startup, not on join): only when an admin presses the button in /setup.
 // the channels the button may create in HΛVØCZ (same names and category as in customer servers)
-const HOME_CREATE_KEYS = ['solRadar', 'nftRadar', 'giveaway', 'wallet', 'walletLog'];
+const HOME_CREATE_KEYS = ['solRadar', 'nftRadar', 'giveaway', 'wallet', 'walletLog', 'holder'];
 // the channel a key uses in HΛVØCZ now (/setup, else .env)
 const homeCurrent = (key) => guilds.getFeatureChannel(guilds.homeId(), key);
 // keys whose channel is not set (neither /setup nor .env) or no longer exists. Fills the channel cache first.

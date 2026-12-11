@@ -609,7 +609,7 @@ const field = (e, n) => e.fields.find((f) => f.name === n)?.value;
 
   say('== 6. Build ==');
   await test('build marker and the outdated-file check', async () => {
-    assert.equal(require(src('build.js')).BUILD, 'salesfeed-v1');
+    assert.match(require(src('build.js')).BUILD, /^[a-z0-9-]+-v\d+$/); // salesfeed-v1 or a later build (holders-v1, ...)
     assert.deepEqual(require(src('buildCheck.js')).staleFiles(), []);
     assert.equal(salesFeed.DEMO_COLLECTION, DEMO);
   });

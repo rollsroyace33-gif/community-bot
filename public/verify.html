@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#07070b">
+<title>Vexo · Holder Verification</title>
+<link rel="stylesheet" href="/verify/assets/verify.css">
+<script src="/verify/assets/particles.js" defer></script>
+<script src="/verify/assets/verify.js" defer></script>
+</head>
+<body>
+<canvas id="bg" aria-hidden="true"></canvas>
+<div class="bigword" aria-hidden="true"><span>VEXO</span><span>INTELLIGENCE</span></div>
+
+<main class="card" id="card" aria-live="polite">
+  <header class="brand">
+    <div class="mark" aria-hidden="true">V</div>
+    <div>
+      <p class="eyebrow">Vexo Intelligence</p>
+      <h1>Holder Verification</h1>
+    </div>
+  </header>
+
+  <section class="who" id="who" hidden>
+    <img id="gicon" class="gicon" alt="" width="44" height="44" hidden>
+    <div class="who-text">
+      <p class="label">You are verifying for Discord user</p>
+      <p class="names"><strong id="uname"></strong> <span class="muted">in server</span> <strong id="gname"></strong></p>
+    </div>
+  </section>
+
+  <ol class="steps" id="steps">
+    <li data-step="connect" class="active"><span class="dot">1</span><span>Connect</span></li>
+    <li data-step="sign"><span class="dot">2</span><span>Sign</span></li>
+    <li data-step="done"><span class="dot">3</span><span>Done</span></li>
+  </ol>
+
+  <section id="panel" class="panel">
+    <p class="muted center">Loading…</p>
+  </section>
+
+  <p class="notice">🔒 Vexo never asks for your <strong>seed phrase</strong>, private key or a <strong>transaction</strong>. You only sign a free message. Check the address bar: <strong id="domain" class="domain"></strong></p>
+</main>
+
+<noscript><p class="nojs">This page needs JavaScript to talk to your wallet.</p></noscript>
+</body>
+</html>

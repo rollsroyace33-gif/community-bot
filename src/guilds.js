@@ -57,6 +57,7 @@ const HOME_CHANNEL_KEYS = {
   walletLog: 'walletLog', // wallet submission log (WALLET_LOG_CHANNEL_ID)
   mintFeed: 'mintFeed', // HΛVØCZ mint feed (src/mintFeed.js): /setup only, no .env value, never in other servers
   salesFeed: 'salesFeed', // HΛVØCZ sales feed (src/salesFeed.js): the same rules as the mint feed
+  holder: 'holder', // holder verification panel (src/holders.js): /setup only, no .env value
 };
 // the HΛVØCZ channels from .env alone
 function homeEnvChannels() {
@@ -144,6 +145,7 @@ function otherSettings(id) {
       logs: ch.logs || '',
       wallet: ch.wallet || '', // wallet submit panel (auto setup creates "wallet-submit")
       walletLog: ch.walletLog || '', // wallet submission log (auto setup creates a private "wallet-log")
+      holder: ch.holder || '', // holder verification panel (auto setup creates "holder-verify")
     },
     bossUserId: String(row?.boss_user_id || '').trim(),
     staffRoleIds: Array.isArray(s.staffRoleIds) ? s.staffRoleIds.map(String) : [],

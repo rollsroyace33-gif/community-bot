@@ -104,6 +104,7 @@ function componentFeature(customId) {
   if (id.startsWith('nftr:')) return 'nftRadar';
   if (id.startsWith('rf:')) return 'raffle';
   if (id.startsWith('wl:')) return 'wallets';
+  if (id.startsWith('hv:')) return 'holders';
   if (id.startsWith('shop:') || id === 'mypoints' || /^(redeem|ticket|deliver):/.test(id)) return 'marketplace';
   return null;
 }
@@ -122,6 +123,7 @@ const FEATURE_NAMES = {
   nftRadar: 'NFT Radar (upcoming Solana mints, admin approval)',
   raffle: 'Points raffles (/raffle)',
   wallets: 'Wallet submissions (/wallet)',
+  holders: 'Holder verification (NFT holder roles)',
 };
 
 // short text for a locked feature: admins learn how to unlock it, members just that it is off

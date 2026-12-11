@@ -197,5 +197,6 @@ module.exports = {
     nftRadar: 'premium', // NFT Radar: researched upcoming Solana mints, posted only after admin approval
     raffle: 'premium', // points raffles (/raffle): members buy tickets with this server's points (same plan as points)
     wallets: 'premium', // wallet submissions (/wallet): role-based WL / OG lists, CSV export
+    holders: 'premium', // holder verification (src/holders.js): wallet signature -> NFT holder roles
   },
 };

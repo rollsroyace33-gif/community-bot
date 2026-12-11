@@ -35,8 +35,9 @@ const CHANNEL_KEYS = {
   assistant: 'Get Vexo Assistant channel (members request Personal Vexo)',
   wallet: 'Wallet submit channel (the Submit Wallet panel)',
   walletLog: 'Wallet log channel (keep PRIVATE: shows wallet addresses)',
+  holder: 'Holder verification channel (the Verify Holder panel)',
 };
-const SHORT = { control: 'Control', logs: 'Logs', marketplace: 'Marketplace', rumble: 'Rumble', games: 'Number guess', xDrop: 'X posts', giveaway: 'Giveaways', raffle: 'Raffle', nftRadar: 'NFT Radar', solRadar: 'SOL Radar', welcome: 'Welcome', ask: 'Ask (Q&A)', assistant: 'Get Vexo Assistant', wallet: 'Wallet submit', walletLog: 'Wallet log' };
+const SHORT = { control: 'Control', logs: 'Logs', marketplace: 'Marketplace', rumble: 'Rumble', games: 'Number guess', xDrop: 'X posts', giveaway: 'Giveaways', raffle: 'Raffle', nftRadar: 'NFT Radar', solRadar: 'SOL Radar', welcome: 'Welcome', ask: 'Ask (Q&A)', assistant: 'Get Vexo Assistant', wallet: 'Wallet submit', walletLog: 'Wallet log', holder: 'Holder verify' };
 // saved key -> the settings.channels key the features read
 const FEATURE_OF = { games: 'general' };
 
@@ -154,6 +155,32 @@ async function walletPanels(interaction) {
     return `⚠️ The wallet panels could not be posted: ${err.message}`;
   }
 }
+// holder verification lives in src/holders.js: read lazily, never assumed to be there
+function holdersModule() {
+  try {
+    return require('../holders');
+  } catch (err) {
+    warnOnce('src/holders.js', `cannot be loaded (${err.message})`);
+    return null;
+  }
+}
+// post / update the holder verification panel -> a note ('' when the feature is locked or the file is missing)
+async function holderPanel(interaction) {
+  const h = holdersModule();
+  if (!h || !plans.hasFeature(interaction.guildId, 'holders')) return '';
+  try {
+    return h.panelNote(await h.ensurePanel(interaction.client, interaction.guild)) || '';
+  } catch (err) {
+    console.error('setup holder panel:', err.message);
+    return `⚠️ The holder verification panel could not be posted: ${err.message}`;
+  }
+}
+async function holderLine(guildId) {
+  const h = holdersModule();
+  return h ? `\n${await h.setupLine(guildId)}` : '';
+}
+// every server: the button that opens the holder verification admin panel (rules, tier mode, check a wallet)
+const holderRow = () => new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('setup:holders').setLabel('Holder verification settings').setEmoji('🛡️').setStyle(ButtonStyle.Secondary));
 const createRow = (missing) =>
   new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('setup:createhome').setLabel(missing.length ? `Create missing channels (${missing.length})` : 'Create missing channels').setStyle(ButtonStyle.Primary).setDisabled(!missing.length),
@@ -190,12 +217,12 @@ async function panel(guild, note = '') {
   const home = guilds.isHome(guildId);
   const missing = home && guild ? arr(await setup.missingHome(guild), 'missing home channels') : [];
   const homeNote = home
-    ? `\nHome server: a value chosen here is used instead of the .env value; anything not chosen keeps its .env value. ${missing.length ? `Missing: ${missing.map((k) => `**${SHORT[k] || k}**`).join(', ')} (press **Create missing channels**).` : 'SOL Radar, NFT Radar, Giveaways, Wallet submit and Wallet log all have a channel.'}`
+    ? `\nHome server: a value chosen here is used instead of the .env value; anything not chosen keeps its .env value. ${missing.length ? `Missing: ${missing.map((k) => `**${SHORT[k] || k}**`).join(', ')} (press **Create missing channels**).` : 'SOL Radar, NFT Radar, Giveaways, Wallet submit, Wallet log and Holder verify all have a channel.'}`
     : '';
   const stale = require('../buildCheck').staleText();
   return {
-    content: `${BUILD_LINE}\n${stale ? `${stale}\n` : ''}${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}\n${await walletLine(guildId)}${home ? mintLine(guildId) + salesLine(guildId) : ''}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
-    components: home ? [menuRow(guildId), createRow(missing)] : [menuRow(guildId)],
+    content: `${BUILD_LINE}\n${stale ? `${stale}\n` : ''}${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}\n${await walletLine(guildId)}${await holderLine(guildId)}${home ? mintLine(guildId) + salesLine(guildId) : ''}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
+    components: home ? [menuRow(guildId), createRow(missing), holderRow()] : [menuRow(guildId), holderRow()],
     allowedMentions: { parse: [] },
   };
 }
@@ -222,6 +249,11 @@ async function execute(interaction) {
       if (created.includes('wallet') || created.includes('walletLog')) {
         const w = await walletPanels(interaction);
         if (w) note += `\n${w}`;
+      }
+      // a holder verification channel was just created: its panel is posted right away
+      if (created.includes('holder')) {
+        const hp = await holderPanel(interaction);
+        if (hp) note += `\n${hp}`;
       }
     }
   }
@@ -257,7 +289,18 @@ async function handleComponent(interaction) {
       const w = await walletPanels(interaction); // the wallet channels are set now: post their panels
       if (w) note += `\n${w}`;
     }
+    if (res.ids?.holder) {
+      const hp = await holderPanel(interaction); // the holder verification channel is set now: post its panel
+      if (hp) note += `\n${hp}`;
+    }
     return interaction.editReply(await panel(interaction.guild, note));
+  }
+
+  // ---- holder verification settings (every server): opens its own private admin panel
+  if (kind === 'holders') {
+    const h = holdersModule();
+    if (!h) return show('⚠️ Holder verification is not available: src/holders.js on the server is missing or outdated (upload it again).');
+    return h.openAdmin(interaction);
   }
 
   // ---- HΛVØCZ mint feed: channel picker, and the TEST dry run (never in other servers)
@@ -311,7 +354,7 @@ async function handleComponent(interaction) {
       const k = pick.slice(3);
       const picker = new ChannelSelectMenuBuilder().setCustomId(`setup:ch:${k}`).setChannelTypes(ChannelType.GuildText).setPlaceholder('Choose a channel');
       if (home) picker.setMinValues(0).setMaxValues(1); // HΛVØCZ: choose none = use the .env value again
-      const walletNote = k === 'walletLog' ? '\n⚠️ Every wallet submission is posted there. A **public** channel exposes members\' wallet addresses: pick a private staff channel. The wallet admin panel (exports, open / close) is posted there too. Not set = the private logs channel is used. Full or shortened addresses: the **Log** button on the admin panel.' : k === 'wallet' ? '\nThe wallet panel (one Submit button per list) is posted there automatically.' : '';
+      const walletNote = k === 'walletLog' ? '\n⚠️ Every wallet submission is posted there. A **public** channel exposes members\' wallet addresses: pick a private staff channel. The wallet admin panel (exports, open / close) is posted there too. Not set = the private logs channel is used. Full or shortened addresses: the **Log** button on the admin panel.' : k === 'wallet' ? '\nThe wallet panel (one Submit button per list) is posted there automatically.' : k === 'holder' ? '\nThe holder verification panel (Verify Holder, Refresh Roles, My Wallets) is posted there automatically. Set the rules with **Holder verification settings**.' : '';
       return withMenu(`Choose the channel to use as: **${labelOf(k)}**${walletNote}${home ? '\n(Choose none to go back to the .env value.)' : ''}`, new ActionRowBuilder().addComponents(picker));
     }
     if (pick === 'role') return withMenu('Choose the role I ping when a game opens (choose none to ping nobody).', new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId('setup:role').setMinValues(0).setMaxValues(1).setPlaceholder('Choose a role')));
@@ -374,6 +417,12 @@ async function handleComponent(interaction) {
       const warn = warnFn ? warnFn(interaction.guild, channel) || '' : '';
       const w = await walletPanels(interaction);
       return interaction.editReply(await panel(interaction.guild, `✅ ${labelOf(key)} is now <#${id}>.${warn}${w ? `\n${w}` : ''}`));
+    }
+    if (key === 'holder') {
+      // the holder verification panel goes to the new channel right away (the old one is removed: never two panels)
+      await interaction.deferUpdate();
+      const hp = await holderPanel(interaction);
+      return interaction.editReply(await panel(interaction.guild, `✅ ${labelOf(key)} is now <#${id}>.${hp ? `\n${hp}` : ''}`));
     }
     return show(`✅ ${labelOf(key)} is now <#${id}>.`);
   }

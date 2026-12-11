@@ -369,7 +369,7 @@ const routes = () => aiCalls.filter((c) => c.kind === 'route');
     const b = aboutVexo.block();
     const [free, rest] = b.split('Premium features');
     const premium = rest.split('Plans:')[0];
-    const NAMES = { rumble: 'Rumble Royale', numberGuess: 'Number Guess', aiChat: 'AI chat', knowledgeQa: 'Knowledge Q&A', automod: 'Auto mod', points: 'Points:', marketplace: 'Marketplace', giveaway: 'Giveaways:', giveaway_orders: 'Giveaway orders', solRadar: 'SOL Radar', nftRadar: 'NFT Radar', raffle: 'Points raffles', wallets: 'Wallet submissions' };
+    const NAMES = { rumble: 'Rumble Royale', numberGuess: 'Number Guess', aiChat: 'AI chat', knowledgeQa: 'Knowledge Q&A', automod: 'Auto mod', points: 'Points:', marketplace: 'Marketplace', giveaway: 'Giveaways:', giveaway_orders: 'Giveaway orders', solRadar: 'SOL Radar', nftRadar: 'NFT Radar', raffle: 'Points raffles', wallets: 'Wallet submissions', holders: 'Holder verification' };
     for (const [k, level] of Object.entries(config.features)) assert.ok((level === 'free' ? free : premium).includes(NAMES[k]), `${k} listed as ${level}`);
     assert.match(b, /15-day free trial/);
     for (const cmd of ['/setup', '/status', '/help']) assert.ok(b.includes(cmd));

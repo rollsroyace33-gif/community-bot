@@ -56,6 +56,8 @@ module.exports = async function onInteractionCreate(interaction) {
     if ((interaction.isButton() || interaction.isStringSelectMenu()) && customId.startsWith('rf:')) return await require('../raffle').handleComponent(interaction);
     // wallet submissions: the panel's Submit / My wallet buttons and the wallet modal ("wl:..."; state is in the database)
     if (customId.startsWith('wl:')) return await require('../wallets').handleComponent(interaction);
+    // holder verification: Verify / Refresh / My Wallets / admin buttons, menus and modals ("hv:..."; state is in the database)
+    if (customId.startsWith('hv:')) return await require('../holders').handleComponent(interaction);
 
     // shop: Purchase button, page buttons, item select menu, Confirm / Back (handles its own errors)
     if ((interaction.isButton() || interaction.isStringSelectMenu()) && customId.startsWith('shop:')) {

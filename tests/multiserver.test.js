@@ -225,7 +225,7 @@ async function test(name, fn) {
   await test('HΛVØCZ has everything; trial unlocks all; a free server keeps only the free games', () => {
     for (const f of Object.keys(config.features)) assert.equal(plans.hasFeature(HOME, f), true, f);
     for (const f of Object.keys(config.features)) assert.equal(plans.hasFeature(OTHER, f), true, f);
-    assert.deepEqual(plans.featureList(FREE), { rumble: true, numberGuess: true, aiChat: false, knowledgeQa: false, automod: false, points: false, marketplace: false, giveaway: true, giveaway_orders: false, solRadar: false, nftRadar: false, raffle: false, wallets: false });
+    assert.deepEqual(plans.featureList(FREE), { rumble: true, numberGuess: true, aiChat: false, knowledgeQa: false, automod: false, points: false, marketplace: false, giveaway: true, giveaway_orders: false, solRadar: false, nftRadar: false, raffle: false, wallets: false, holders: false });
     assert.equal(plans.plan(OTHER).kind, 'trial');
     assert.equal(plans.plan(OTHER).daysLeft, 14);
     assert.equal(plans.hasFeature('404404404404404404', 'rumble'), false); // a server without a row: nothing

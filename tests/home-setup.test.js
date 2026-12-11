@@ -199,7 +199,7 @@ async function resetHome(settings = {}) {
     for (const k of ['ch:control', 'ch:logs', 'ch:marketplace', 'ch:rumble', 'ch:games', 'ch:xDrop', 'ch:giveaway', 'ch:nftRadar', 'ch:solRadar', 'ch:welcome', 'ch:ask', 'role', 'sources', 'boss', 'ticket']) assert.ok(values.includes(k), `menu has ${k}`);
     const button = boss.out.at(-1).components[1].toJSON().components[0];
     assert.equal(button.custom_id, 'setup:createhome');
-    assert.equal(button.label, 'Create missing channels (5)');
+    assert.equal(button.label, 'Create missing channels (6)'); // + holder-verify (holders-v1)
   });
 
   await test('choosing a channel: /setup wins over .env, untouched channels keep .env; "choose none" goes back to .env', async () => {
@@ -234,7 +234,7 @@ async function resetHome(settings = {}) {
     const existing = homeGuild.add({ name: 'sol-radar', topic: 'my own topic' }); // an existing plain-named channel: reused, not duplicated
     const it = comp('setup:createhome');
     await setupCmd.handleComponent(it);
-    assert.deepEqual(homeGuild.created.sort(), ['Vexo', 'giveaways', '📡・nft-radar', 'wallet-submit', 'wallet-log'].sort());
+    assert.deepEqual(homeGuild.created.sort(), ['Vexo', 'giveaways', '📡・nft-radar', 'wallet-submit', 'wallet-log', 'holder-verify'].sort());
     const s = guilds.settings(HOME);
     assert.match(text(it), new RegExp(`Created: .*NFT Radar <#${s.channels.nftRadar}>.*Giveaways <#${s.channels.giveaway}>`));
     assert.match(text(it), new RegExp(`Found and now using: SOL Radar <#${existing.id}>`));
@@ -246,7 +246,7 @@ async function resetHome(settings = {}) {
     assert.match(text(it), /all have a channel/);
     const again = comp('setup:createhome');
     await setupCmd.handleComponent(again);
-    assert.equal(homeGuild.created.length, 5, 'pressing again creates nothing');
+    assert.equal(homeGuild.created.length, 6, 'pressing again creates nothing');
     const nft = [...homeGuild.channels.cache.values()].find((c) => c.name === '📡・nft-radar');
     assert.ok(nft.overwrites.some((o) => o.id === HOME && o.deny?.includes(P.SendMessages)), 'radar channel is read-only for members');
   });
@@ -430,8 +430,11 @@ async function resetHome(settings = {}) {
     const same = (v) => v.filter((x) => x !== 'ch:assistant');
     assert.deepEqual(same(menuValues(it)), same(menuValues(home)));
     for (const k of ['boss', 'ticket', 'ch:welcome', 'ch:ask']) assert.ok(menuValues(it).includes(k));
-    assert.equal(it.out.at(-1).components.length, 1, 'no create button outside HΛVØCZ (it gets its channels automatically)');
-    assert.equal(home.out.at(-1).components.length, 2, 'HΛVØCZ: the same menu + the Create missing channels button');
+    const ids = (x) => x.out.at(-1).components.flatMap((r) => r.toJSON().components.map((b) => b.custom_id));
+    assert.ok(!ids(it).includes('setup:createhome'), 'no create button outside HΛVØCZ (it gets its channels automatically)');
+    assert.equal(it.out.at(-1).components.length, 2, 'customer: the menu + the Holder verification settings button (holders-v1)');
+    assert.equal(home.out.at(-1).components.length, 3, 'HΛVØCZ: the same menu + the Create missing channels button + Holder verification settings');
+    assert.ok(ids(it).includes('setup:holders') && ids(home).includes('setup:holders'));
   });
 
   await test('HΛVØCZ boss and ticket text: /setup first, BOSS_USER_ID / the usual ticket button when not chosen', async () => {

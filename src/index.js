@@ -111,6 +111,14 @@ client.once(Events.ClientReady, async (c) => {
   const loaded = await withTimeout('guilds load (Supabase)', () => guilds.load(), null);
   step(loaded === null ? 'guilds NOT loaded (see error above): only the home server will work' : `guilds loaded: ${loaded} server row(s)`);
 
+  // holder verification: the web page may be answered by this copy even while it waits in standby (deploy overlap),
+  // so a member who verifies then still gets the roles at once. Nothing else starts here.
+  try {
+    require('./holders').attachClient(c);
+  } catch (e) {
+    console.error('[holders] attach:', e.message);
+  }
+
   // ---- only ONE copy of the bot is active (Render runs two during a deploy): this copy waits in standby until the
   // other one stops, then everything below runs. Without the event_claims SQL it is active at once (as before).
   await require('./claims').startLeadership(() => startActive(c, { loaded, readyAt }));
@@ -244,6 +252,12 @@ async function startActive(c, { loaded, readyAt }) {
       step(w ? `wallet panels: ${w.checked} server(s) checked, ${w.posted} panel(s) posted again, ${w.failed} failed` : 'wallet panels check did not finish (see above)');
     })(),
     (async () => {
+      // holder verification: panels, the Helius webhook, the safety re-check. Off by itself (one line) when
+      // HELIUS_API_KEY or the public URL is missing; never blocks startup
+      const h = await withTimeout('holder verification start', () => require('./holders').start(client), null, 60000);
+      step(!h ? 'holder verification did not start (see above)' : h.on ? `holder verification started: ${h.panels.checked} panel(s) checked, instant updates ${h.webhook}` : `holder verification is off (${h.reason})`);
+    })(),
+    (async () => {
       step('loading knowledge (Supabase)...');
       const f = await withTimeout('knowledge load (Supabase)', () => require('./knowledge').loadFacts(), null);
       step(f ? `knowledge loaded: ${f.length} taught fact(s)` : 'knowledge NOT loaded (see error above)');
@@ -278,7 +292,16 @@ step('event handlers registered');
 // tiny web server so Render (Web Service) sees an open port + uptime pings work.
 // GET/HEAD /health (and /) -> 200 "ok", anything else -> 404. It never shows any bot info.
 step('starting HTTP /health server...');
+let holdersWeb; // src/holdersWeb.js, loaded at the first request
 const server = http.createServer((req, res) => {
+  // the holder verification page and its API (/verify, /api/holders/...): answered there, everything else as before
+  try {
+    if (holdersWeb === undefined) holdersWeb = require('./holdersWeb');
+    if (holdersWeb && holdersWeb.handle(req, res)) return;
+  } catch (e) {
+    if (holdersWeb === undefined) holdersWeb = null; // could not be loaded: logged once, /health keeps working
+    console.error('[holdersWeb] route:', e.message);
+  }
   const url = (req.url || '').split('?')[0];
   const ok = (req.method === 'GET' || req.method === 'HEAD') && (url === '/health' || url === '/');
   res.writeHead(ok ? 200 : 404, { 'Content-Type': 'text/plain' });
@@ -314,6 +337,9 @@ async function shutdown(signal) {
   } catch {}
   try {
     require('./salesFeed').stopTimer(); // the same for the sales feed
+  } catch {}
+  try {
+    require('./holders').stop(); // linked wallets and rules are in the database; the webhook keeps its address list
   } catch {}
   server.close();
   await Promise.allSettled([loggedOut, handedOver]);
