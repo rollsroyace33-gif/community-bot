@@ -3,7 +3,7 @@
 ## About
 - Project name: HΛVØCZ
 - Tagline: Built by the community. Powered by innovation.
-- NFT collection size: 1,222 NFTs.
+- NFT collection size: 1,010 NFTs. The collection minted out on December 10, 2026 (minting is finished).
 - HΛVØCZ is an ecosystem that goes beyond the NFT collection: AI agents, native platforms, holder rewards, and an ecosystem token are all part of the roadmap.
 - Official presence: Discord and X (Twitter).
 
@@ -34,9 +34,9 @@ The chaos is only the beginning 🙅‍♂️🫀
 - What to do with points: redeem them in the Marketplace. Open the shop channel, tap Purchase, pick a prize, confirm, and you receive a receipt. Prizes that need delivery are claimed through a ticket. Check your balance anytime with the My Points button.
 
 ## Mint
-- Total supply: 1,222 NFTs.
+- Total supply: 1,010 NFTs.
 - Mint structure: OG & WL Mint first, then Public Mint.
-- Mint date: not announced yet.
+- Mint status: MINTED OUT on December 10, 2026. Minting is finished; all 1,010 NFTs are minted.
 - Mint price: not announced yet.
 - How to get OG or WL: not announced yet. Details will be shared in the official channels.
 
@@ -49,7 +49,7 @@ The chaos is only the beginning 🙅‍♂️🫀
 - Build a culture where early supporters matter.
 
 ### Phase II - The Art
-- Create the 1,222 NFT collection.
+- Create the 1,010 NFT collection.
 - Craft unique artwork, traits and metadata.
 - Establish a recognizable HΛVØCZ visual identity.
 - Build a collection that represents the vision and identity of the HΛVØCZ ecosystem.
@@ -58,7 +58,7 @@ The chaos is only the beginning 🙅‍♂️🫀
 - Prepare for launch as a team.
 - OG & WL Mint.
 - Public Mint.
-- Officially launch the 1,222 NFT collection.
+- Officially launch the 1,010 NFT collection (done: minted out on December 10, 2026).
 - Begin the next chapter of the HΛVØCZ journey.
 
 ### Phase IV - The Ecosystem

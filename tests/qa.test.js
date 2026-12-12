@@ -84,7 +84,7 @@ function check(cond, label) {
   scripted = [
     '## The HΛVØCZ Roadmap',
     '1. **Phase I - The Foundation**: build the community',
-    '2. **Phase II - The Art**: create the 1,222 NFTs',
+    '2. **Phase II - The Art**: create the 1,010 NFTs',
     '- *Phase III*: the mint',
     '',
     "I don't have that info yet, and I won't make it up! Exact dates aren't out yet. Exciting times ahead! 🚀",

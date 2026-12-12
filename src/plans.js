@@ -124,6 +124,7 @@ const FEATURE_NAMES = {
   raffle: 'Points raffles (/raffle)',
   wallets: 'Wallet submissions (/wallet)',
   holders: 'Holder verification (NFT holder roles)',
+  flex: 'Flex (verified holders show their NFTs)',
 };
 
 // short text for a locked feature: admins learn how to unlock it, members just that it is off

@@ -23,6 +23,7 @@ const FEATURE_LINES = {
   raffle: 'Points raffles: admins host a raffle with /raffle, members buy tickets with their server points, winners drawn at random (more tickets = better odds), the host sends the prize',
   wallets: 'Wallet submissions: members with the right role (OG, WL, Public...) press Submit Wallet to save their public Solana address for the mint list; admins open / close it and export a CSV with /wallet. Never share a seed phrase or private key',
   holders: 'Holder verification: members press Verify Holder, connect their Solana wallet on the verify page and sign a free message (never a transaction), then get NFT holder roles set by the admins; Refresh Roles in any other server with Vexo, roles update by themselves when NFTs are bought, sold, listed or moved',
+  flex: 'Flex: a verified holder types "flex" (or "flex crown", "flex #123") in the Flex channel and Vexo shows one of their NFTs with its traits',
 };
 
 // planned work, in the agreed order (VEXO_UPGRADE_PROGRESS.md "Phases" 5-15). Not built yet, no dates.

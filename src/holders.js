@@ -46,7 +46,7 @@ const DAS_PAGE = 1000; // getAssetsByOwner page size (Helius maximum)
 const DAS_MAX_PAGES = 5; // up to 5,000 NFTs per wallet are read
 const DEFAULT_DAILY_DAS = 800; // DAS calls a day (10 credits each = 8,000 credits a day, ~240,000 a month at most)
 // share of the daily DAS budget each kind of work may use (verify may go a little over, the safety re-check least)
-const BUDGET_SHARE = { verify: 1.2, refresh: 1, admin: 1, webhook: 0.9, recheck: 0.4 };
+const BUDGET_SHARE = { verify: 1.2, refresh: 1, admin: 1, webhook: 0.9, flex: 0.7, recheck: 0.4 };
 const WEBHOOK_EDIT_GAP_MS = 10 * 60 * 1000; // address-list edits: at most one per 10 minutes
 const WEBHOOK_EDITS_PER_DAY = 24; // ... and 24 a day (2,400 credits a day at the very most)
 const RECHECK_TICK_MS = 60 * 60 * 1000; // the safety re-check runs about once an hour
@@ -509,7 +509,11 @@ async function settlePnfts(wallet, list, priority) {
   for (const x of list) if (x.listing === 'check_record') x.listing = 'uncertain';
 }
 
-const holdingsCache = new Map(); // wallet -> { at, counts, skipped, found, excluded, uncertain }
+// Flex (src/flex.js) registers fn(assets): it gets the DAS data of the counted NFTs of holder-rule collections every
+// time a wallet is read, so it can show their image and traits without any extra Helius call. null = nobody listens.
+const assetHook = { fn: null };
+const onAssets = (fn) => (assetHook.fn = typeof fn === 'function' ? fn : null);
+const holdingsCache = new Map(); // wallet -> { at, counts, skipped, found, excluded, uncertain, held, tracked }
 const uncertainLogged = new Map(); // wallet -> last log time (one line per wallet per 30 minutes)
 // a wallet's holdings per collection. fresh = ignore the 5-minute cache. detail = also return every classified
 // NFT (admin "Check a wallet"). Throws when Helius cannot be asked.
@@ -519,10 +523,14 @@ async function getHoldings(wallet, { fresh = false, priority = 'refresh', detail
   const hit = holdingsCache.get(wallet);
   if (!fresh && !detail && hit && Date.now() - hit.at < HOLDINGS_TTL_MS) return hit;
   const items = [];
+  const raw = new Map(); // asset id -> DAS asset (only for the Flex hook below)
   for (let page = 1; page <= DAS_MAX_PAGES; page++) {
     const r = await das('getAssetsByOwner', { ownerAddress: wallet, page, limit: DAS_PAGE }, priority);
     const list = r?.items || [];
-    for (const a of list) items.push(classifyAsset(a, wallet));
+    for (const a of list) {
+      items.push(classifyAsset(a, wallet));
+      if (assetHook.fn && a?.id) raw.set(String(a.id), a);
+    }
     if (list.length < DAS_PAGE) break;
   }
   const pending = items.filter((x) => x.listing === 'check_record' && x.collection);
@@ -533,11 +541,16 @@ async function getHoldings(wallet, { fresh = false, priority = 'refresh', detail
   const excluded = {};
   const uncertain = {};
   const why = new Set();
+  // Flex (src/flex.js): the ids of the COUNTED NFTs of every collection that is in a holder rule (any server)
+  const tracked = new Set();
+  for (const list of rulesCache.byGuild.values()) for (const r of list) tracked.add(String(r.collection));
+  const held = {};
   for (const x of items) {
     if (!x.collection || x.reason === 'burnt' || x.reason === 'not_owner') continue;
     found[x.collection] = (found[x.collection] || 0) + 1;
     if (x.counts) {
       counts[x.collection] = (counts[x.collection] || 0) + 1;
+      if (tracked.has(x.collection) && x.mint) (held[x.collection] ||= []).push(x.mint);
       if (x.listing === 'uncertain') {
         uncertain[x.collection] = (uncertain[x.collection] || 0) + 1;
         why.add(x.why);
@@ -553,7 +566,14 @@ async function getHoldings(wallet, { fresh = false, priority = 'refresh', detail
     if (uncertainLogged.size > 5000) uncertainLogged.delete(uncertainLogged.keys().next().value);
     console.log(`[holders] wallet ${short(wallet)}: ${Object.values(uncertain).reduce((s, n) => s + n, 0)} NFT(s) counted as held, status unclear: ${[...why].slice(0, 2).join('; ').slice(0, 200)}`);
   }
-  const out = { at: Date.now(), counts, skipped, found, excluded, uncertain };
+  const out = { at: Date.now(), counts, skipped, found, excluded, uncertain, held, tracked: [...tracked] };
+  if (assetHook.fn) {
+    try {
+      assetHook.fn(Object.values(held).flat().map((id) => raw.get(id)).filter(Boolean));
+    } catch (err) {
+      console.error(`[holders] flex hook: ${clean(err.message)}`);
+    }
+  }
   holdingsCache.set(wallet, out);
   if (holdingsCache.size > 20000) holdingsCache.delete(holdingsCache.keys().next().value);
   return detail ? { ...out, items } : out;
@@ -1597,6 +1617,9 @@ module.exports = {
   onLinked,
   handleWebhook,
   MAX_WALLETS_PER_USER,
+  // used by Flex (src/flex.js)
+  rulesOf,
+  onAssets,
   // pure helpers + constants (tests)
   classifyAsset,
   standardOf,

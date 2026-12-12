@@ -198,5 +198,6 @@ module.exports = {
     raffle: 'premium', // points raffles (/raffle): members buy tickets with this server's points (same plan as points)
     wallets: 'premium', // wallet submissions (/wallet): role-based WL / OG lists, CSV export
     holders: 'premium', // holder verification (src/holders.js): wallet signature -> NFT holder roles
+    flex: 'premium', // Flex (src/flex.js): a verified holder types "flex" and Vexo shows one of their NFTs
   },
 };

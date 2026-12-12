@@ -32,6 +32,13 @@ const plans = require('../plans');
 const learn = require('../learn');
 const automod = require('../automod');
 const claims = require('../claims');
+// Flex (src/flex.js): loaded once; a missing / broken file only switches Flex off (one log line)
+let flex = null;
+try {
+  flex = require('../flex');
+} catch (err) {
+  console.error('[flex] src/flex.js cannot be loaded, Flex is off:', err.message);
+}
 
 // keys include the server, so the same member is tracked separately in every server
 const lastMsgTime = new Map(); // `${guildId}:${userId}` -> timestamp
@@ -143,10 +150,17 @@ module.exports = async function onMessageCreate(message) {
     if (isBoss && !mayReply) skip(message, 'boss message not addressed to Vexo (boss gate): only welcome-back may reply');
     if (isDrop) skip(message, 'X drop handled: no other reply');
 
+    // 4b. Flex (src/flex.js): "flex" in the Flex channel shows one of the member's NFTs. A flex request gets no other
+    //     reply (no Q&A, chat, cover or welcome). Not a flex = false, and everything below runs as before.
+    const isFlex = !gameOwned && !isDrop && !!flex && (await flex.handle(message));
+    if (isFlex) skip(message, 'flex request handled: no other reply');
+
     // 5. everything else that can make Vexo talk; never throws, so points below always run
     let isAsk = !!s.channels.ask && message.channelId === s.channels.ask;
     if (isDrop) {
       // an X drop: the confirmation line was its only reply (no cover / chat / welcome on it)
+    } else if (isFlex) {
+      // a flex request: the flex post (or its short notice) was its only reply
     } else if (!chatOn) {
       // premium locked in this server: silent in normal chat
     } else if (!gameOwned && mayReply) ({ isAsk } = await replies.respond(message, { awayMs }));

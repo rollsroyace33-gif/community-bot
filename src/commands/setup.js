@@ -47,7 +47,7 @@ const channelKeys = (guildId) => Object.entries(CHANNEL_KEYS).filter(([k]) => !s
 const MINT_LABEL = 'Mint feed channel (every HΛVØCZ mint is posted there)';
 const SALES_LABEL = 'Sales feed channel (every HΛVØCZ sale is posted there)';
 const HOME_FEEDS = { mintFeed: MINT_LABEL, salesFeed: SALES_LABEL }; // HΛVØCZ-only feed channels (never in the menu)
-const labelOf = (key) => CHANNEL_KEYS[key] || HOME_FEEDS[key] || key;
+const labelOf = (key) => CHANNEL_KEYS[key] || HOME_FEEDS[key] || (key === 'flex' ? 'Flex channel' : key);
 // Manage Server, or the boss of THIS server
 const isManager = (interaction) => !!interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) || identity.isBoss(interaction.user, interaction);
 
@@ -180,7 +180,22 @@ async function holderLine(guildId) {
   return h ? `\n${await h.setupLine(guildId)}` : '';
 }
 // every server: the button that opens the holder verification admin panel (rules, tier mode, check a wallet)
-const holderRow = () => new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('setup:holders').setLabel('Holder verification settings').setEmoji('🛡️').setStyle(ButtonStyle.Secondary));
+// + the Flex channel picker (src/flex.js)
+const holderRow = () =>
+  new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('setup:holders').setLabel('Holder verification settings').setEmoji('🛡️').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('setup:flexch').setLabel('Flex channel').setEmoji('💎').setStyle(ButtonStyle.Secondary)
+  );
+const FLEX_LABEL = 'Flex channel (verified holders type "flex" to show their NFT)';
+// Flex lives in src/flex.js: one /setup line ('' when the file is missing)
+async function flexLine(guildId) {
+  try {
+    return `\n${await require('../flex').setupLine(guildId)}`;
+  } catch (err) {
+    warnOnce('src/flex.js', err.message);
+    return '';
+  }
+}
 const createRow = (missing) =>
   new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('setup:createhome').setLabel(missing.length ? `Create missing channels (${missing.length})` : 'Create missing channels').setStyle(ButtonStyle.Primary).setDisabled(!missing.length),
@@ -221,7 +236,7 @@ async function panel(guild, note = '') {
     : '';
   const stale = require('../buildCheck').staleText();
   return {
-    content: `${BUILD_LINE}\n${stale ? `${stale}\n` : ''}${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}\n${await walletLine(guildId)}${await holderLine(guildId)}${home ? mintLine(guildId) + salesLine(guildId) : ''}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
+    content: `${BUILD_LINE}\n${stale ? `${stale}\n` : ''}${note ? `${note}\n\n` : ''}**Vexo setup**\n${summary(guildId)}\n${await walletLine(guildId)}${await holderLine(guildId)}${await flexLine(guildId)}${home ? mintLine(guildId) + salesLine(guildId) : ''}${homeNote}\n\nPick something to change, or dismiss this message when you are done.`.slice(0, 1990),
     components: home ? [menuRow(guildId), createRow(missing), holderRow()] : [menuRow(guildId), holderRow()],
     allowedMentions: { parse: [] },
   };
@@ -301,6 +316,12 @@ async function handleComponent(interaction) {
     const h = holdersModule();
     if (!h) return show('⚠️ Holder verification is not available: src/holders.js on the server is missing or outdated (upload it again).');
     return h.openAdmin(interaction);
+  }
+
+  // ---- Flex channel (every server): saved like every other channel; choose none = Flex off (HΛVØCZ: the chat channel)
+  if (kind === 'flexch') {
+    const picker = new ChannelSelectMenuBuilder().setCustomId('setup:ch:flex').setChannelTypes(...textTypes).setMinValues(0).setMaxValues(1).setPlaceholder('Choose the Flex channel');
+    return withMenu(`Choose the channel to use as: **${FLEX_LABEL}**\nVerified holders type \`flex\`, \`flex crown\` or \`flex #123\` there and I show one of their NFTs. It needs at least one holder rule (Holder verification settings).${home ? ' Choose none to use the chat channel (Ask / Welcome) again.' : ' Choose none to turn Flex off.'}`, new ActionRowBuilder().addComponents(picker));
   }
 
   // ---- HΛVØCZ mint feed: channel picker, and the TEST dry run (never in other servers)
@@ -386,8 +407,12 @@ async function handleComponent(interaction) {
     return show('✅ Ticket instructions saved.');
   }
   if (kind === 'ch') {
-    if (!channelKeys(guildId).some(([k]) => k === key) && !(HOME_FEEDS[key] && home)) return show(); // not a channel this server can set
+    if (!channelKeys(guildId).some(([k]) => k === key) && !(HOME_FEEDS[key] && home) && key !== 'flex') return show(); // not a channel this server can set
     const id = interaction.values[0] || '';
+    if (!id && key === 'flex') {
+      await guilds.patchSettings(guildId, { channels: { flex: '' } });
+      return show(home ? '✅ Flex channel removed: Flex uses the chat channel (Ask / Welcome) again.' : '✅ Flex channel removed: Flex is off.');
+    }
     if (!id) {
       if (!home) return show();
       await guilds.patchSettings(guildId, { channels: { [key]: '' } });
