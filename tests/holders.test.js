@@ -1241,7 +1241,7 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
       assert.equal(cls(coreStaked(w), w).counts, false);
     });
   });
-  await test('STAKING_AUTHORITIES empty or missing: exactly the old behaviour (staked = locked, not counted) + /setup hint', async () => {
+  await test('STAKING_AUTHORITIES empty or missing: an unlisted freeze stays locked (old behaviour) + /setup line', async () => {
     holders._test.reset();
     const w = addr('old');
     for (const v of [undefined, '', '  ,  ']) {
@@ -1257,11 +1257,49 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     }
     delete process.env.STAKING_AUTHORITIES;
     await reset();
-    assert.match(await holders.setupLine(HOME), /\n-# staking authority not set: staked NFTs are not counted$/);
+    // holders-v6: the confirmed authority is built in, so the home line always says staked NFTs count
+    assert.match(await holders.setupLine(HOME), /staked NFTs count \(1 staking authority, built in\)$/);
+    assert.ok(!/staking authority not set/.test(await holders.setupLine(HOME)));
     assert.ok(!/staking/.test(await holders.setupLine(A)), 'customer servers: no hint');
     await withEnv({ STAKING_AUTHORITIES: STAKE }, async () => {
-      assert.match(await holders.setupLine(HOME), /staked NFTs count \(1 staking authority\)/);
-      assert.ok(!/staking authority not set/.test(await holders.setupLine(HOME)));
+      assert.match(await holders.setupLine(HOME), /staked NFTs count \(2 staking authorities\)/);
+    });
+    await withEnv({ STAKING_AUTHORITIES: holders.BUILTIN_STAKING_AUTHORITIES[0] }, async () => {
+      assert.match(await holders.setupLine(HOME), /staked NFTs count \(1 staking authority\)/, 'the same address twice = 1');
+    });
+  });
+  await test('holders-v6: the REAL HΛVØCZ staking authority Ff7fK5…ohHz is built in: staked counts without any env; others do not', async () => {
+    holders._test.reset();
+    const REAL_COLL = 'Q5gfRMzmhNsgRVf21aGKFyktgwytbgq1ki7HEWkaaxf';
+    const REAL_STAKE = 'Ff7fK5xb3zcAQUtLMQZF3ijjcHXjqPgZYN41q7aNohHz';
+    const REAL_MKT = '86QdJzQMhJ8iKjvapfQoLdfw8NARxo7C276KoeRd8jiC'; // escrowless marketplace listing PDA (program 2kmsy…)
+    assert.deepEqual(holders.BUILTIN_STAKING_AUTHORITIES, [REAL_STAKE]);
+    const w = addr('real-staker');
+    delete process.env.STAKING_AUTHORITIES;
+    delete process.env.MINT_COLLECTION_ADDRESS;
+    // exactly the DAS shape of the 17 real assets: FreezeDelegate frozen, authority Address Ff7f…, no transfer delegate
+    const st = cls(frozenBy(w, 'Address', REAL_STAKE, REAL_COLL), w);
+    assert.deepEqual([st.counts, st.reason, st.listing, st.authority], [true, 'staked', 'staked', REAL_STAKE], 'staked counts, no env needed');
+    // the 1 real asset that also carries a leftover TransferDelegate with authority Owner: still staked
+    assert.equal(cls(frozenBy(w, 'Address', REAL_STAKE, REAL_COLL, { transfer_delegate: { authority: { type: 'Owner', address: null } } }), w).reason, 'staked');
+    // the real marketplace listing (frozen + transfer delegate 86Qd…): NOT counted
+    const mk = cls(frozenBy(w, 'Address', REAL_MKT, REAL_COLL, { transfer_delegate: { authority: { type: 'Address', address: REAL_MKT } } }), w);
+    assert.deepEqual([mk.counts, mk.reason], [false, 'listed']);
+    // another authority / near miss / wrong type / another collection: NOT counted
+    assert.equal(cls(frozenBy(w, 'Address', OTHER, REAL_COLL), w).counts, false);
+    assert.equal(cls(frozenBy(w, 'Address', REAL_STAKE.slice(0, -1) + 'j', REAL_COLL), w).counts, false, 'one character different');
+    assert.equal(cls(frozenBy(w, 'UpdateAuthority', REAL_STAKE, REAL_COLL), w).counts, false, 'authority type must be Address');
+    assert.equal(cls(frozenBy(w, 'Address', REAL_STAKE, COLL2), w).counts, false, 'built-in authority only for the HΛVØCZ collection');
+    // staked by Ff7f… but a marketplace can also transfer it: NOT counted
+    assert.equal(cls(frozenBy(w, 'Address', REAL_STAKE, REAL_COLL, { transfer_delegate: { authority: { type: 'Address', address: REAL_MKT } } }), w).counts, false);
+    // the env still ADDS authorities and is tolerant of quotes / "KEY=value" (the holders-v5 cause)
+    for (const v of [`"${STAKE}"`, `STAKING_AUTHORITIES=${STAKE}`, `[${STAKE}]`, `'${STAKE}'; `]) {
+      assert.deepEqual([...holders.parseStakingAuthorities(v).set], [STAKE], v);
+    }
+    await withEnv({ STAKING_AUTHORITIES: `"${STAKE}"` }, async () => {
+      holders._test.reset();
+      assert.equal(cls(frozenBy(w, 'Address', STAKE, REAL_COLL), w).reason, 'staked', 'env address, quoted');
+      assert.equal(cls(frozenBy(w, 'Address', REAL_STAKE, REAL_COLL), w).reason, 'staked', 'built-in still on');
     });
   });
   await test('end to end: 15 staked + 2 free + 1 listed -> role kept; three groups in "Roles refreshed" and "Check a wallet"; staking never changes roles', async () => {

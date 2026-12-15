@@ -11,7 +11,8 @@
 //                  listing signal depends on the token standard (Core plugins, pNFT Token Record, classic delegate):
 //                  see classifyAsset() (holders-v4). Escrow listings move the NFT away, so it leaves the wallet.
 //                  holders-v5: a HΛVØCZ Core NFT frozen by one of STAKING_AUTHORITIES (the owner's own non-custodial
-//                  staking) is STAKED and counts; any other freeze still does not count.
+//                  staking) is STAKED and counts; any other freeze still does not count. holders-v6: the owner's
+//                  confirmed staking authority is built in for the HΛVØCZ collection (no env var needed).
 //   ROLES          per server rules (collection + minimum -> role). Only the roles of THIS server's rules are ever added
 //                  or removed. Tier mode "highest" (default: one tier per collection) or "all".
 //   INSTANT        a Helius webhook (raw) on every linked wallet: a transaction of a linked wallet that touches NFTs =
@@ -139,11 +140,19 @@ function isAddress(s) {
 // FreezeDelegate authority it sets). A HΛVØCZ NFT frozen by EXACTLY one of them (authority type Address) is staked and
 // COUNTS. Anything else that is frozen stays "listed / locked" (not counted), as before. Empty = old behaviour.
 // Invalid entries are ignored with one log line (their text is never printed).
+// holders-v6: the owner's CONFIRMED staking authority is BUILT IN for the real HΛVØCZ collection (it works without
+// the env var; holders-v5 needed STAKING_AUTHORITIES in Render and it did not reach the bot). Checked on-chain
+// 2026-12-15: it freezes 17 HΛVØCZ assets (FreezeDelegate, authority type Address, no third-party transfer delegate).
+// STAKING_AUTHORITIES still ADDS addresses (e.g. a future second staking authority).
+const BUILTIN_STAKING_AUTHORITIES = ['Ff7fK5xb3zcAQUtLMQZF3ijjcHXjqPgZYN41q7aNohHz'];
 const staking = { raw: null, set: new Set(), logged: '' };
 function parseStakingAuthorities(raw) {
   const set = new Set();
   let bad = 0;
-  for (const part of String(raw || '').split(/[,\s]+/)) {
+  // tolerant: "KEY=value" pasted whole, quotes or brackets around the list / an address
+  const text = String(raw || '').replace(/^\s*STAKING_AUTHORITIES\s*=/i, '');
+  for (const piece of text.split(/[,;\s]+/)) {
+    const part = piece.replace(/^["'`[(]+|["'`\])]+$/g, '');
     if (!part) continue;
     if (isAddress(part)) set.add(part);
     else bad++;
@@ -168,6 +177,15 @@ function stakingCollections() {
   const out = new Set([mint().DEFAULT_COLLECTION]);
   const own = env('MINT_COLLECTION_ADDRESS');
   if (own && isAddress(own)) out.add(own);
+  return out;
+}
+// the staking authorities that count for ONE collection: the built-in one only for the real HΛVØCZ collection,
+// STAKING_AUTHORITIES for every staking collection above. Any other collection: none.
+function stakingAllowFor(collection) {
+  const out = new Set();
+  if (!collection || !stakingCollections().has(collection)) return out;
+  if (collection === mint().DEFAULT_COLLECTION) for (const a of BUILTIN_STAKING_AUTHORITIES) out.add(a);
+  for (const a of stakingAuthorities()) out.add(a);
   return out;
 }
 
@@ -455,8 +473,8 @@ function classifyAsset(a, wallet) {
       base.authority = fd?.data?.frozen === true && fa.address ? fa.address : tdOther ? ta.address : '';
       // holders-v5: frozen by the owner's OWN staking authority (exact address match, authority type Address, HΛVØCZ
       // collection only) = staked: it COUNTS. A transfer delegate of another (non-staking) address = not staked.
-      if (fd?.data?.frozen === true && fa.type.toLowerCase() === 'address' && fa.address && collection && stakingCollections().has(collection)) {
-        const allow = stakingAuthorities();
+      if (fd?.data?.frozen === true && fa.type.toLowerCase() === 'address' && fa.address && collection) {
+        const allow = stakingAllowFor(collection);
         if (allow.has(fa.address) && (!tdOther || allow.has(ta.address))) {
           return { ...held(`Core: staked (frozen by staking authority ${short(fa.address)})`, 'staked'), reason: 'staked' };
         }
@@ -1197,7 +1215,8 @@ async function setupLine(guildId) {
     }
     const locked = !plans.hasFeature(String(guildId), FEATURE);
     // holders-v5: the HΛVØCZ home server shows whether staked NFTs count
-    const stakeHint = !guilds.isHome(String(guildId)) ? '' : stakingAuthorities().size ? ` · staked NFTs count (${stakingAuthorities().size} staking authority)` : '\n-# staking authority not set: staked NFTs are not counted';
+    const nStake = new Set([...BUILTIN_STAKING_AUTHORITIES, ...stakingAuthorities()]).size;
+    const stakeHint = !guilds.isHome(String(guildId)) ? '' : nStake ? ` · staked NFTs count (${nStake} staking authorit${nStake === 1 ? 'y' : 'ies'}${stakingAuthorities().size ? '' : ', built in'})` : '\n-# staking authority not set: staked NFTs are not counted';
     return `Holder verification: ${id ? `<#${id}>` : '*not set*'} · ${n} rule(s) · ${off ? `⚠️ off: ${off}` : locked ? '⭐ premium' : '🟢 on'}${!off && webhook.status === 'on' ? ' · instant updates on' : ''}${stakeHint}`;
   } catch (err) {
     return `Holder verification: ⚠️ ${clean(err.message)}`;
@@ -1734,6 +1753,8 @@ module.exports = {
   breakdownEmbed,
   parseStakingAuthorities,
   stakingAuthorities,
+  stakingAllowFor,
+  BUILTIN_STAKING_AUTHORITIES,
   desiredRoles,
   applyRoles,
   roleProblem,

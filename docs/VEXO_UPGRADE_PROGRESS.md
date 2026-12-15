@@ -1,6 +1,6 @@
 # Vexo upgrade: progress (single source of truth)
 
-Last updated: 2026-12-15 (staked NFTs count for holder roles, build "holders-v5"; before: Flex + HΛVØCZ supply facts, build "flex-v1"; before: listing detection + members abroad, build "holders-v4"; Phantom signing fix "holders-v3"; Holder Verification "holders-v1"; before: Sales Feed, build "salesfeed-v1"). The full instructions are in `docs/VEXO_UPGRADE_SPEC.md`. The audit and plan are in `docs/VEXO_UPGRADE_PLAN.md`.
+Last updated: 2026-12-15 (staking authority built in, build "holders-v6"; before: staked NFTs count for holder roles, build "holders-v5"; before: Flex + HΛVØCZ supply facts, build "flex-v1"; before: listing detection + members abroad, build "holders-v4"; Phantom signing fix "holders-v3"; Holder Verification "holders-v1"; before: Sales Feed, build "salesfeed-v1"). The full instructions are in `docs/VEXO_UPGRADE_SPEC.md`. The audit and plan are in `docs/VEXO_UPGRADE_PLAN.md`.
 On "resume": read the spec, read this file, run the syntax check and `npm test`, report, wait for OK.
 
 ## Phases
@@ -56,7 +56,16 @@ On "resume": read the spec, read this file, run the syntax check and `npm test`,
 - Not tested for real: Discord buttons in a real server, the real AI research answer quality. Tavily itself was checked live (works).
 - Exact next action for Claude: WAIT. Fix only what the owner reports. When the owner says NFT Radar works, mark phase 3 DONE. Next planned phase: 5 (Full Web3 AI assistant), only after the owner's written OK.
 
-## Fix (2026-12-15): Holder Verification: staked NFTs count (build "holders-v5") — BUILT, WAITING FOR MY TEST
+## Fix (2026-12-15): HΛVØCZ staking authority built in (build "holders-v6") — PUSHED, WAITING FOR MY TEST
+
+- Owner's live result with holders-v5: "15 found · 0 counted · 15 locked by another authority (15× Ff7f…ohHz)". The owner confirmed Ff7f… is THEIR staking authority.
+- Cause: no matching bug (checked: the real DAS shape with STAKING_AUTHORITIES set correctly = staked). holders-v5 counted staked NFTs ONLY when STAKING_AUTHORITIES reached the bot; on Render it was missing or not in a readable form (quotes / "KEY=value" pasted were refused as invalid).
+- Fix (`src/holders.js`): BUILTIN_STAKING_AUTHORITIES = [`Ff7fK5xb3zcAQUtLMQZF3ijjcHXjqPgZYN41q7aNohHz`], applied ONLY to the real HΛVØCZ collection Q5gf…aaxf (stakingAllowFor). STAKING_AUTHORITIES still adds extra addresses, and its parser now tolerates quotes, brackets, ";" and a pasted "STAKING_AUTHORITIES=" prefix. Exact match, authority type Address, marketplace / other freezes not counted: unchanged. /setup home line: "staked NFTs count (1 staking authority, built in)".
+- On-chain (public RPC, 2026-12-15): 1009 assets, 40 frozen. Ff7fK5…ohHz: 17 assets (one owner 15 = the owner's wallet f3SA…z6B8, another owner 2); 16 without a transfer delegate, 1 with a leftover Owner TransferDelegate. 86QdJz…8jiC (marketplace listing PDA): 23 assets, 11 owners, all with transfer delegate 86Qd…. No other freeze authority.
+- Tests: holders 52 pass (new: real authority built in; setup line updated). All tests pass.
+- No SQL. Render env: nothing needed (STAKING_AUTHORITIES may stay empty or be deleted).
+
+## Fix (2026-12-15): Holder Verification: staked NFTs count (build "holders-v5") — PUSHED (868ee12), superseded by holders-v6
 
 - Problem: the owner's NON-CUSTODIAL staking freezes a HΛVØCZ Core NFT in the owner's wallet with the FreezeDelegate plugin (authority = the staking authority). holders-v4 read every freeze by another address as "locked": a member with 15 staked NFTs got "15 found, 0 counted" and lost the holder role.
 - Fix (`src/holders.js` only): NEW env `STAKING_AUTHORITIES` (comma-separated public addresses, whitespace tolerated, invalid entries ignored with ONE log line that never prints the entry). A Core NFT of the HΛVØCZ collection (built-in Q5gf…aaxf, or MINT_COLLECTION_ADDRESS) whose FreezeDelegate is frozen AND has authority type Address AND an address EXACTLY equal to one of the list = "staked": COUNTS (reason/listing "staked"). A transfer delegate of another, non-staking address on the same NFT = not counted. Everything else is unchanged: marketplace / unknown freeze = not counted, moved out of the wallet = not counted, owner-authority leftover plugins = free. Empty list = exactly the holders-v4 behaviour. Customer servers: other collections are not affected (no per-server list built: assumption, keeps it small).
