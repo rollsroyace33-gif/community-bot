@@ -721,7 +721,7 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     assetsByOwner[w] = [nft(w, COLL), coreListed(w)];
     const chk = modal('hv:m:check', { wallet: w });
     await holders.handleComponent(chk);
-    assert.match(said(chk), /2 found · \*\*1 counted\*\* · 1 not counted \(1 listed for sale\)/);
+    assert.match(said(chk), /2 found · \*\*1 counted\*\*\\n✅ Counted \(free\): \*\*1\*\*.+Not counted \(listed \/ locked by another authority\): \*\*1\*\*: 1 listed for sale/); // holders-v5 wording
     assert.match(said(chk), /Would get: <@&role-holder>/);
     assert.equal(tables.holder_wallet_links.length, 0);
   });
@@ -933,6 +933,7 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     assert.ok(m.has('role-holder'), 'role given');
     assert.match(text, /Havocz\*\*: 1 found · \*\*1 counted\*\*/);
     assert.ok(!/not counted/.test(text), text);
+    assert.match(text, /Not counted \(listed \/ locked by another authority\): \*\*0\*\*/, 'holders-v5: the three groups are shown');
     assert.match(text, /Your holder roles: <@&role-holder>/);
   });
   await test('Core: listing removes the role, delisting brings it back; member text names found / counted / excluded + reason', async () => {
@@ -951,7 +952,9 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     const r = await holders.syncMember(client, guildHome, U1, { fresh: true });
     assert.ok(!m.has('role-holder'), 'listed: role removed');
     r.rules = tables.holder_rules;
-    assert.equal(holders.collectionLine(tables.holder_rules, COLL, r), '**Havocz**: 2 found · **0 counted** · 2 not counted (1 listed for sale, 1 locked (staked / frozen))');
+    // holders-v5 wording: three groups; STAKING_AUTHORITIES is empty here, so the staked one is "locked by another authority"
+    const sh = (x) => `${x.slice(0, 4)}…${x.slice(-4)}`;
+    assert.equal(holders.collectionLine(tables.holder_rules, COLL, r), `**Havocz**: 2 found · **0 counted**\n✅ Counted (free): **0**\n🔒 Counted (staked): **0**\n❌ Not counted (listed / locked by another authority): **2**: 1 listed for sale (1× \`${sh(MKT)}\`), 1 locked by another authority (1× \`${sh(STAKE)}\`)`);
     assetsByOwner[w] = [coreDelisted(w, { id: a.id }), coreStaked(w)];
     await holders.syncMember(client, guildHome, U1, { fresh: true });
     assert.ok(m.has('role-holder'), 'delisted: role back');
@@ -1030,8 +1033,9 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     it.fields = { getTextInputValue: () => w };
     await holders.handleComponent(it);
     const embed = it.out.at(-1).embeds[0].toJSON();
-    const lines = embed.description.split('\n');
+    const lines = embed.description.split('\n').filter((x) => /^(❌|✅|⚠️|🔒) `/.test(x)); // holders-v5: group titles in between
     assert.equal(lines.length, 2, 'only NFTs of the rule collections');
+    assert.ok(embed.description.startsWith('**❌ Not counted'), 'group titles');
     assert.ok(lines[0].startsWith('❌'), 'not counted first');
     const short4 = (s) => `${s.slice(0, 4)}…${s.slice(-4)}`;
     assert.ok(lines[0].includes(short4(l.id)) && /Core · frozen yes · delegated yes .+ · LISTED · NOT counted: Core: frozen \+ transfer delegate/.test(lines[0]), lines[0]);
@@ -1148,6 +1152,189 @@ async function verifyFlow(kp, { uid = U1, guild = guildHome, token, tamper } = {
     const webSrc = fs.readFileSync(path.join(__dirname, '..', 'src/holdersWeb.js'), 'utf8');
     assert.ok(!/accept-language|cf-ipcountry|geo/i.test(webSrc.replace(/geolocation=\(\)/, '')), 'the server does not look at country / language headers');
   });
+
+  console.log('== 12. holders-v5: staked NFTs (STAKING_AUTHORITIES) count ==');
+  const STAKE2 = addr('staking-program-2');
+  const OTHER = addr('unknown-locker');
+  // the HΛVØCZ collection of these tests is COLL (the real one is built in): MINT_COLLECTION_ADDRESS points at it
+  const withEnv = async (vars, fn) => {
+    const old = {};
+    for (const k of Object.keys(vars)) old[k] = process.env[k];
+    Object.assign(process.env, vars);
+    try {
+      return await fn();
+    } finally {
+      for (const [k, v] of Object.entries(old)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+  };
+  const frozenBy = (w, type, address, col = COLL, extra = {}) => nft(w, col, { ownership: { owner: w, frozen: true, delegated: false, delegate: null }, plugins: { freeze_delegate: { authority: { type, address }, data: { frozen: true } }, ...extra } });
+  await test('env parsing: several addresses, spaces / new lines, an invalid entry (one log line, its text never printed), empty', async () => {
+    const p = holders.parseStakingAuthorities;
+    assert.deepEqual([...p(`${STAKE},${STAKE2}`).set], [STAKE, STAKE2]);
+    assert.deepEqual([...p(`  ${STAKE} ,\n ${STAKE2} , `).set], [STAKE, STAKE2], 'whitespace tolerated');
+    const bad = p(`${STAKE}, not-an-address, ${STAKE}abc`);
+    assert.deepEqual([[...bad.set], bad.bad], [[STAKE], 2]);
+    assert.equal(p('').set.size, 0);
+    assert.equal(p(undefined).set.size, 0);
+    holders._test.reset();
+    const lines = [];
+    const orig = console.log;
+    console.log = (s) => lines.push(String(s));
+    try {
+      await withEnv({ STAKING_AUTHORITIES: `${STAKE}, secret-looking-typo` }, async () => {
+        assert.deepEqual([...holders.stakingAuthorities()], [STAKE]);
+        holders.stakingAuthorities();
+        holders.stakingAuthorities();
+      });
+    } finally {
+      console.log = orig;
+    }
+    assert.equal(lines.filter((l) => /STAKING_AUTHORITIES: 1 invalid entry ignored/.test(l)).length, 1, lines.join('|'));
+    assert.ok(!lines.join('').includes('secret-looking-typo'), 'the invalid text is never printed');
+    await withEnv({ STAKING_AUTHORITIES: '' }, async () => assert.equal(holders.stakingAuthorities().size, 0));
+  });
+  await test('Core: staked (allowlisted authority) counts; marketplace / unknown freeze does not; owner leftover counts as free', async () => {
+    holders._test.reset();
+    const w = addr('staker');
+    await withEnv({ STAKING_AUTHORITIES: `${STAKE}, ${STAKE2}`, MINT_COLLECTION_ADDRESS: COLL }, async () => {
+      const st = cls(coreStaked(w), w);
+      assert.deepEqual([st.counts, st.reason, st.listing, st.authority], [true, 'staked', 'staked', STAKE]);
+      assert.match(st.why, /staked/);
+      assert.equal(cls(frozenBy(w, 'Address', STAKE2), w).reason, 'staked', 'second address of the list');
+      const mk = cls(coreListed(w), w);
+      assert.deepEqual([mk.counts, mk.reason, mk.authority], [false, 'listed', MKT], 'frozen by the marketplace: not counted');
+      const unk = cls(frozenBy(w, 'Address', OTHER), w);
+      assert.deepEqual([unk.counts, unk.reason, unk.authority], [false, 'locked', OTHER], 'frozen by an unknown authority: not counted');
+      const left = cls(coreDelisted(w), w);
+      assert.deepEqual([left.counts, left.reason, left.listing], [true, 'ok', 'not_listed'], 'owner-authority leftover plugin, not frozen: free');
+      // never because of the plugin alone: an allowlisted authority that does NOT freeze -> plain free, not "staked"
+      assert.equal(cls(nft(w, COLL, { plugins: { freeze_delegate: { authority: { type: 'Address', address: STAKE }, data: { frozen: false } } } }), w).listing, 'not_listed');
+      // frozen by the staking address but with a transfer delegate of ANOTHER address: not counted
+      assert.equal(cls(frozenBy(w, 'Address', STAKE, COLL, { transfer_delegate: { authority: { type: 'Address', address: MKT } } }), w).counts, false);
+      // a transfer delegate that is the staking address itself: still staked
+      assert.equal(cls(frozenBy(w, 'Address', STAKE, COLL, { transfer_delegate: { authority: { type: 'Address', address: STAKE } } }), w).reason, 'staked');
+      // the authority type must be Address (an UpdateAuthority freeze naming the same address is not "staked")
+      assert.equal(cls(frozenBy(w, 'UpdateAuthority', STAKE), w).counts, false);
+      // another collection (customer server): the HΛVØCZ staking list does not apply
+      assert.equal(cls(frozenBy(w, 'Address', STAKE, COLL2), w).reason, 'locked');
+      // DAS without plugin details: authority unknown -> not counted, as before
+      assert.equal(cls(nft(w, COLL, { ownership: { owner: w, frozen: true } }), w).counts, false);
+      // moved out of the wallet: never counted
+      assert.equal(cls(nft(MKT, COLL), w).counts, false);
+    });
+  });
+  await test('exact address match only (never a substring / prefix / different case)', async () => {
+    holders._test.reset();
+    const w = addr('exact');
+    const near = STAKE.slice(0, -1) + (STAKE.endsWith('A') ? 'B' : 'A');
+    await withEnv({ STAKING_AUTHORITIES: `${STAKE}`, MINT_COLLECTION_ADDRESS: COLL }, async () => {
+      assert.equal(cls(frozenBy(w, 'Address', near), w).counts, false, 'one character different');
+      assert.equal(cls(frozenBy(w, 'Address', STAKE.toLowerCase()), w).counts, false, 'different case');
+      assert.equal(cls(frozenBy(w, 'Address', STAKE.slice(0, 20)), w).counts, false, 'prefix');
+      assert.equal(cls(frozenBy(w, 'Address', ''), w).counts, false, 'no address');
+    });
+    await withEnv({ STAKING_AUTHORITIES: `${STAKE}${STAKE2}`, MINT_COLLECTION_ADDRESS: COLL }, async () => {
+      assert.equal(holders.stakingAuthorities().size, 0, 'two addresses glued together are invalid');
+      assert.equal(cls(coreStaked(w), w).counts, false);
+    });
+  });
+  await test('STAKING_AUTHORITIES empty or missing: exactly the old behaviour (staked = locked, not counted) + /setup hint', async () => {
+    holders._test.reset();
+    const w = addr('old');
+    for (const v of [undefined, '', '  ,  ']) {
+      await withEnv({ MINT_COLLECTION_ADDRESS: COLL }, async () => {
+        if (v === undefined) delete process.env.STAKING_AUTHORITIES;
+        else process.env.STAKING_AUTHORITIES = v;
+        holders._test.reset();
+        const r = cls(coreStaked(w), w);
+        assert.deepEqual([r.counts, r.reason, r.listing], [false, 'locked', 'locked']);
+        assert.equal(cls(coreListed(w), w).reason, 'listed');
+        assert.equal(cls(coreDelisted(w), w).counts, true);
+      });
+    }
+    delete process.env.STAKING_AUTHORITIES;
+    await reset();
+    assert.match(await holders.setupLine(HOME), /\n-# staking authority not set: staked NFTs are not counted$/);
+    assert.ok(!/staking/.test(await holders.setupLine(A)), 'customer servers: no hint');
+    await withEnv({ STAKING_AUTHORITIES: STAKE }, async () => {
+      assert.match(await holders.setupLine(HOME), /staked NFTs count \(1 staking authority\)/);
+      assert.ok(!/staking authority not set/.test(await holders.setupLine(HOME)));
+    });
+  });
+  await test('end to end: 15 staked + 2 free + 1 listed -> role kept; three groups in "Roles refreshed" and "Check a wallet"; staking never changes roles', async () => {
+    await reset();
+    await withEnv({ STAKING_AUTHORITIES: STAKE, MINT_COLLECTION_ADDRESS: COLL }, async () => {
+      role(guildHome, 'role-holder');
+      role(guildHome, 'role-whale');
+      rule(HOME, 'Holder', COLL, 1, 'role-holder');
+      rule(HOME, 'Whale', COLL, 15, 'role-whale');
+      const m = addMember(guildHome, U1);
+      const w = addr('big-staker');
+      tables.holder_wallet_links.push({ id: nextId++, discord_id: U1, wallet: w });
+      const free = [coreDelisted(w), nft(w, COLL)];
+      const stakedOnes = Array.from({ length: 15 }, () => coreStaked(w));
+      // all 17 free first: Whale
+      const unstakedOnes = stakedOnes.map((a) => nft(w, COLL, { id: a.id }));
+      assetsByOwner[w] = [...free, ...unstakedOnes];
+      await holders.syncMember(client, guildHome, U1, { fresh: true });
+      assert.ok(m.has('role-whale'), 'whale before staking');
+      // stake 15: nothing changes
+      assetsByOwner[w] = [...free, ...stakedOnes, coreListed(w)];
+      const r = await holders.syncMember(client, guildHome, U1, { fresh: true });
+      assert.ok(m.has('role-whale'), 'staking must not remove the role');
+      assert.deepEqual([r.removed.length, r.counts[COLL], r.staked[COLL]], [0, 17, 15]);
+      const it = interaction(guildHome, 'hv:refresh');
+      await holders.handleComponent(it);
+      const text = JSON.parse(said(it))[0].c;
+      assert.match(text, /Roles refreshed/);
+      assert.match(text, /\*\*Havocz\*\*: 18 found · \*\*17 counted\*\*/);
+      assert.match(text, /✅ Counted \(free\): \*\*2\*\*: in the wallet, not frozen/);
+      assert.match(text, new RegExp(`🔒 Counted \\(staked\\): \\*\\*15\\*\\*: frozen by staking authority 15× \`${STAKE.slice(0, 4)}…${STAKE.slice(-4)}\``));
+      assert.match(text, new RegExp(`❌ Not counted \\(listed / locked by another authority\\): \\*\\*1\\*\\*: 1 listed for sale \\(1× \`${MKT.slice(0, 4)}…${MKT.slice(-4)}\`\\)`));
+      assert.ok(!text.includes(STAKE) && !text.includes(MKT), 'authorities are shortened');
+      // Flex: staked NFTs are among the counted ("held") ids
+      const h = await holders.getHoldings(w, { fresh: true, detail: true });
+      for (const a of stakedOnes) assert.ok(h.held[COLL].includes(a.id), 'staked NFT can be flexed');
+      // admin breakdown: three group titles, not counted first
+      const e = holders.breakdownEmbed(h.items, [COLL]).toJSON();
+      const d = e.description;
+      const iNot = d.indexOf('❌ Not counted (listed / locked by another authority)** (1)');
+      const iSt = d.indexOf('🔒 Counted (staked)** (15)');
+      const iFree = d.indexOf('✅ Counted (free)** (2)');
+      assert.ok(iNot >= 0 && iSt > iNot && iFree > iSt, d.slice(0, 300));
+      assert.match(d, /STAKED · counted: Core: staked/);
+      // unstake again: still whale, nothing removed
+      assetsByOwner[w] = [...free, ...unstakedOnes];
+      const r2 = await holders.syncMember(client, guildHome, U1, { fresh: true });
+      assert.deepEqual([m.has('role-whale'), r2.removed.length], [true, 0]);
+      // a genuinely listed / moved NFT still lowers the count: list 15 on the marketplace -> Whale removed
+      assetsByOwner[w] = [...free, ...stakedOnes.map((a) => coreListed(w, { id: a.id }))];
+      await holders.syncMember(client, guildHome, U1, { fresh: true });
+      assert.deepEqual([m.has('role-whale'), m.has('role-holder')], [false, true]);
+    });
+  });
+  await test('a member whose role was wrongly removed (holders-v4, staked) gets it back on the next re-check once the env is set', async () => {
+    await reset();
+    role(guildHome, 'role-holder');
+    rule(HOME, 'Holder', COLL, 1, 'role-holder');
+    const m = addMember(guildHome, U2);
+    const w = addr('staker-v4');
+    tables.holder_wallet_links.push({ id: nextId++, discord_id: U2, wallet: w });
+    assetsByOwner[w] = Array.from({ length: 15 }, () => coreStaked(w));
+    await withEnv({ MINT_COLLECTION_ADDRESS: COLL }, async () => {
+      await holders.syncMember(client, guildHome, U2, { fresh: true });
+      assert.equal(m.has('role-holder'), false, 'old behaviour: 15 locked, 0 counted');
+    });
+    await withEnv({ STAKING_AUTHORITIES: STAKE, MINT_COLLECTION_ADDRESS: COLL }, async () => {
+      holders._test.reset();
+      const r = await holders.syncMember(client, guildHome, U2, { fresh: true });
+      assert.deepEqual([m.has('role-holder'), r.added], [true, ['role-holder']]);
+    });
+  });
+  delete process.env.STAKING_AUTHORITIES;
 
   console.log('== 9. Never a transaction ==');
   await test('the page and the holder code never ask a wallet for a transaction, a seed phrase or a private key', async () => {

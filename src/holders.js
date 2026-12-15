@@ -10,6 +10,8 @@
 //                  wallets of the member. Only NFTs that are really in the wallet and not listed / locked count. The
 //                  listing signal depends on the token standard (Core plugins, pNFT Token Record, classic delegate):
 //                  see classifyAsset() (holders-v4). Escrow listings move the NFT away, so it leaves the wallet.
+//                  holders-v5: a HΛVØCZ Core NFT frozen by one of STAKING_AUTHORITIES (the owner's own non-custodial
+//                  staking) is STAKED and counts; any other freeze still does not count.
 //   ROLES          per server rules (collection + minimum -> role). Only the roles of THIS server's rules are ever added
 //                  or removed. Tier mode "highest" (default: one tier per collection) or "all".
 //   INSTANT        a Helius webhook (raw) on every linked wallet: a transaction of a linked wallet that touches NFTs =
@@ -130,6 +132,43 @@ function isAddress(s) {
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------- staking authorities (holders-v5)
+// STAKING_AUTHORITIES: comma-separated PUBLIC Solana addresses of the owner's own NON-CUSTODIAL staking (the Core
+// FreezeDelegate authority it sets). A HΛVØCZ NFT frozen by EXACTLY one of them (authority type Address) is staked and
+// COUNTS. Anything else that is frozen stays "listed / locked" (not counted), as before. Empty = old behaviour.
+// Invalid entries are ignored with one log line (their text is never printed).
+const staking = { raw: null, set: new Set(), logged: '' };
+function parseStakingAuthorities(raw) {
+  const set = new Set();
+  let bad = 0;
+  for (const part of String(raw || '').split(/[,\s]+/)) {
+    if (!part) continue;
+    if (isAddress(part)) set.add(part);
+    else bad++;
+  }
+  return { set, bad };
+}
+function stakingAuthorities() {
+  const raw = env('STAKING_AUTHORITIES');
+  if (staking.raw !== raw) {
+    const { set, bad } = parseStakingAuthorities(raw);
+    staking.raw = raw;
+    staking.set = set;
+    if (bad && staking.logged !== raw) {
+      staking.logged = raw;
+      console.log(`[holders] STAKING_AUTHORITIES: ${bad} invalid entr${bad === 1 ? 'y' : 'ies'} ignored (${set.size} valid address${set.size === 1 ? '' : 'es'} used)`);
+    }
+  }
+  return staking.set;
+}
+// the collection(s) the staking list applies to: the HΛVØCZ collection (built in, or MINT_COLLECTION_ADDRESS)
+function stakingCollections() {
+  const out = new Set([mint().DEFAULT_COLLECTION]);
+  const own = env('MINT_COLLECTION_ADDRESS');
+  if (own && isAddress(own)) out.add(own);
+  return out;
 }
 
 // ================================================================ database
@@ -383,8 +422,9 @@ function standardOf(a) {
 const authOf = (p) => ({ type: String(p?.authority?.type || ''), address: String(p?.authority?.address || '') });
 
 // One asset from DAS -> { collection, counts, reason, standard, frozen, delegated, delegate, listing, why, mint }
-//   reason: ok | uncertain (counted) | listed | locked | burnt | not_owner | no_collection
-//   listing: not_listed | listed | locked | escrow | uncertain | check_record (pNFT: the Token Record decides)
+//   reason: ok | uncertain (counted) | staked (counted, holders-v5) | listed | locked | burnt | not_owner | no_collection
+//   listing: not_listed | staked | listed | locked | escrow | uncertain | check_record (pNFT: the Token Record decides)
+//   authority: the freeze authority / delegate address behind a staked, listed or locked NFT ('' = none)
 function classifyAsset(a, wallet) {
   const mintId = String(a?.id || '');
   if (!a || a.burnt) return { collection: null, counts: false, reason: 'burnt', standard: standardOf(a), mint: mintId, listing: 'not_listed', why: 'burnt' };
@@ -394,7 +434,7 @@ function classifyAsset(a, wallet) {
   const owner = String(o.owner || '');
   const standard = standardOf(a);
   const delegate = String(o.delegate || '');
-  const base = { collection, standard, mint: mintId, frozen: o.frozen === true, delegated: o.delegated === true, delegate };
+  const base = { collection, standard, mint: mintId, frozen: o.frozen === true, delegated: o.delegated === true, delegate, authority: '' };
   const held = (why, listing = 'not_listed') => ({ ...base, counts: !!collection, reason: !collection ? 'no_collection' : listing === 'uncertain' ? 'uncertain' : 'ok', listing, why });
   const out = (reason, why, listing = reason) => ({ ...base, counts: false, reason, listing, why });
   if (owner !== String(wallet)) return out('not_owner', 'not in this wallet (moved to a marketplace escrow or sold)', 'escrow');
@@ -412,6 +452,15 @@ function classifyAsset(a, wallet) {
       base.frozen = fd?.data?.frozen === true;
       base.delegated = tdOther;
       base.delegate = tdOther ? ta.address : '';
+      base.authority = fd?.data?.frozen === true && fa.address ? fa.address : tdOther ? ta.address : '';
+      // holders-v5: frozen by the owner's OWN staking authority (exact address match, authority type Address, HΛVØCZ
+      // collection only) = staked: it COUNTS. A transfer delegate of another (non-staking) address = not staked.
+      if (fd?.data?.frozen === true && fa.type.toLowerCase() === 'address' && fa.address && collection && stakingCollections().has(collection)) {
+        const allow = stakingAuthorities();
+        if (allow.has(fa.address) && (!tdOther || allow.has(ta.address))) {
+          return { ...held(`Core: staked (frozen by staking authority ${short(fa.address)})`, 'staked'), reason: 'staked' };
+        }
+      }
       if (fd?.data?.frozen === true && fa.type.toLowerCase() !== 'owner') {
         // frozen by someone else: an escrowless listing when the same address can also transfer it, else a lock (staking...)
         return tdOther && (!fa.address || fa.address === ta.address) ? out('listed', `Core: frozen + transfer delegate ${short(ta.address)} (escrowless listing)`) : out('locked', `Core: frozen by ${short(fa.address) || fa.type || 'a delegate'} (staking or another lock)`);
@@ -432,6 +481,7 @@ function classifyAsset(a, wallet) {
     if (thirdParty) return { ...held(`pNFT: delegate ${short(delegate)}, Token Record not read yet`, 'uncertain'), listing: 'check_record' };
     return held('pNFT: no delegate (token account frozen by design)');
   }
+  if (thirdParty) base.authority = delegate;
   if (standard === 'nft' || standard === 'compressed') {
     const what = standard === 'nft' ? 'NFT' : 'cNFT';
     if (thirdParty) return out('listed', `${what}: delegate ${short(delegate)}${o.frozen === true ? ' + frozen' : ''} (escrowless listing)`);
@@ -519,6 +569,8 @@ const uncertainLogged = new Map(); // wallet -> last log time (one line per wall
 // NFT (admin "Check a wallet"). Throws when Helius cannot be asked.
 //   counts[col]   NFTs that count          skipped[col]  NFTs that do not (listed / locked)
 //   found[col]    NFTs of col in the wallet excluded[col] { listed: n, locked: n }   uncertain[col] counted, unclear
+//   staked[col]   counted NFTs that are staked (holders-v5)
+//   auth[col]     { staked: { address: n }, listed: { address: n }, locked: { address: n } } (for the wording)
 async function getHoldings(wallet, { fresh = false, priority = 'refresh', detail = false } = {}) {
   const hit = holdingsCache.get(wallet);
   if (!fresh && !detail && hit && Date.now() - hit.at < HOLDINGS_TTL_MS) return hit;
@@ -540,6 +592,13 @@ async function getHoldings(wallet, { fresh = false, priority = 'refresh', detail
   const found = {};
   const excluded = {};
   const uncertain = {};
+  const staked = {};
+  const auth = {};
+  const addAuth = (x, group) => {
+    const g = ((auth[x.collection] ||= {})[group] ||= {});
+    const k = x.authority || (x.delegated && x.delegate) || '';
+    g[k] = (g[k] || 0) + 1;
+  };
   const why = new Set();
   // Flex (src/flex.js): the ids of the COUNTED NFTs of every collection that is in a holder rule (any server)
   const tracked = new Set();
@@ -551,6 +610,10 @@ async function getHoldings(wallet, { fresh = false, priority = 'refresh', detail
     if (x.counts) {
       counts[x.collection] = (counts[x.collection] || 0) + 1;
       if (tracked.has(x.collection) && x.mint) (held[x.collection] ||= []).push(x.mint);
+      if (x.listing === 'staked') {
+        staked[x.collection] = (staked[x.collection] || 0) + 1;
+        addAuth(x, 'staked');
+      }
       if (x.listing === 'uncertain') {
         uncertain[x.collection] = (uncertain[x.collection] || 0) + 1;
         why.add(x.why);
@@ -559,6 +622,7 @@ async function getHoldings(wallet, { fresh = false, priority = 'refresh', detail
       skipped[x.collection] = (skipped[x.collection] || 0) + 1;
       const e = (excluded[x.collection] ||= {});
       e[x.reason] = (e[x.reason] || 0) + 1;
+      addAuth(x, x.reason === 'listed' ? 'listed' : 'locked');
     }
   }
   if (why.size && Date.now() - (uncertainLogged.get(wallet) || 0) > LOG_EVERY_MS) {
@@ -566,7 +630,7 @@ async function getHoldings(wallet, { fresh = false, priority = 'refresh', detail
     if (uncertainLogged.size > 5000) uncertainLogged.delete(uncertainLogged.keys().next().value);
     console.log(`[holders] wallet ${short(wallet)}: ${Object.values(uncertain).reduce((s, n) => s + n, 0)} NFT(s) counted as held, status unclear: ${[...why].slice(0, 2).join('; ').slice(0, 200)}`);
   }
-  const out = { at: Date.now(), counts, skipped, found, excluded, uncertain, held, tracked: [...tracked] };
+  const out = { at: Date.now(), counts, skipped, found, excluded, uncertain, staked, auth, held, tracked: [...tracked] };
   if (assetHook.fn) {
     try {
       assetHook.fn(Object.values(held).flat().map((id) => raw.get(id)).filter(Boolean));
@@ -586,6 +650,8 @@ async function countsFor(wallets, { fresh = false, freshWallets = null, priority
   const found = {};
   const excluded = {};
   const uncertain = {};
+  const staked = {};
+  const auth = {};
   const add = (into, from) => {
     for (const [k, n] of Object.entries(from || {})) into[k] = (into[k] || 0) + n;
   };
@@ -598,7 +664,9 @@ async function countsFor(wallets, { fresh = false, freshWallets = null, priority
       add(skipped, h.skipped);
       add(found, h.found);
       add(uncertain, h.uncertain);
+      add(staked, h.staked);
       for (const [k, e] of Object.entries(h.excluded || {})) add((excluded[k] ||= {}), e);
+      for (const [k, groups] of Object.entries(h.auth || {})) for (const [g, m] of Object.entries(groups)) add(((auth[k] ||= {})[g] ||= {}), m);
     } catch (err) {
       const old = holdingsCache.get(w);
       complete = false;
@@ -606,7 +674,7 @@ async function countsFor(wallets, { fresh = false, freshWallets = null, priority
       if (old) add(counts, old.counts); // last known (adds only)
     }
   }
-  return { counts, skipped, found, excluded, uncertain, complete, error };
+  return { counts, skipped, found, excluded, uncertain, staked, auth, complete, error };
 }
 
 // ================================================================ rules -> roles
@@ -709,7 +777,7 @@ async function syncMember(client, guild, userId, opts = {}) {
   if (!res.complete && res.error) {
     console.error(`[holders] guild ${guildId}: holdings incomplete (${clean(res.error)}): roles only added, none removed`);
   }
-  return { status: wallets.length ? 'ok' : 'no_wallets', ...applied, counts: res.counts, skipped: res.skipped, found: res.found || {}, excluded: res.excluded || {}, uncertain: res.uncertain || {}, chosen: plan.chosen, complete: res.complete, error: res.error, wallets };
+  return { status: wallets.length ? 'ok' : 'no_wallets', ...applied, counts: res.counts, skipped: res.skipped, found: res.found || {}, excluded: res.excluded || {}, uncertain: res.uncertain || {}, staked: res.staked || {}, auth: res.auth || {}, chosen: plan.chosen, complete: res.complete, error: res.error, wallets };
 }
 // every server with holder rules where this member is (home server first). Never throws.
 async function syncEverywhere(client, userId, opts = {}) {
@@ -1128,7 +1196,9 @@ async function setupLine(guildId) {
       n = '? (run supabase/migration_holders.sql)';
     }
     const locked = !plans.hasFeature(String(guildId), FEATURE);
-    return `Holder verification: ${id ? `<#${id}>` : '*not set*'} · ${n} rule(s) · ${off ? `⚠️ off: ${off}` : locked ? '⭐ premium' : '🟢 on'}${!off && webhook.status === 'on' ? ' · instant updates on' : ''}`;
+    // holders-v5: the HΛVØCZ home server shows whether staked NFTs count
+    const stakeHint = !guilds.isHome(String(guildId)) ? '' : stakingAuthorities().size ? ` · staked NFTs count (${stakingAuthorities().size} staking authority)` : '\n-# staking authority not set: staked NFTs are not counted';
+    return `Holder verification: ${id ? `<#${id}>` : '*not set*'} · ${n} rule(s) · ${off ? `⚠️ off: ${off}` : locked ? '⭐ premium' : '🟢 on'}${!off && webhook.status === 'on' ? ' · instant updates on' : ''}${stakeHint}`;
   } catch (err) {
     return `Holder verification: ⚠️ ${clean(err.message)}`;
   }
@@ -1185,20 +1255,26 @@ async function openAdmin(interaction) {
 // admin "Check a wallet": one line per NFT of the rule collections (not counted first), as many as fit
 const STD_LABEL = { core: 'Core', pnft: 'pNFT', nft: 'NFT', compressed: 'cNFT' };
 function breakdownLine(x) {
-  const mark = !x.counts ? '❌' : x.listing === 'uncertain' ? '⚠️' : '✅';
-  const state = { not_listed: 'not listed', listed: 'LISTED', locked: 'LOCKED', uncertain: 'unclear', escrow: 'escrow' }[x.listing] || x.listing;
+  const mark = !x.counts ? '❌' : x.listing === 'uncertain' ? '⚠️' : x.listing === 'staked' ? '🔒' : '✅';
+  const state = { not_listed: 'not listed', staked: 'STAKED', listed: 'LISTED', locked: 'LOCKED', uncertain: 'unclear', escrow: 'escrow' }[x.listing] || x.listing;
   const deleg = x.delegated ? `yes ${short(x.delegate) || ''}`.trim() : 'no';
   return `${mark} \`${short(x.mint)}\` ${STD_LABEL[x.standard] || x.standard} · frozen ${x.frozen ? 'yes' : 'no'} · delegated ${deleg} · ${state} · ${x.counts ? 'counted' : 'NOT counted'}: ${oneLine(x.why, 90)}`;
 }
 function breakdownEmbed(items, cols) {
   const want = new Set(cols);
   const mine = items.filter((x) => x.collection && (!want.size || want.has(x.collection)) && x.reason !== 'burnt' && x.reason !== 'not_owner');
-  const rank = (x) => (!x.counts ? 0 : x.listing === 'uncertain' ? 1 : 2);
+  // holders-v5: three groups, not counted first
+  const group = (x) => (!x.counts ? 0 : x.listing === 'staked' ? 1 : 2);
+  const rank = (x) => group(x) * 2 + (x.listing === 'uncertain' ? 0 : 1);
   mine.sort((a, b) => rank(a) - rank(b));
+  const titles = ['**❌ Not counted (listed / locked by another authority)**', '**🔒 Counted (staked)**', '**✅ Counted (free)**'];
   const lines = [];
   let size = 0;
+  let lastGroup = -1;
   for (const x of mine) {
-    const l = breakdownLine(x);
+    const g = group(x);
+    const l = g !== lastGroup ? `${lastGroup === -1 ? '' : '\n'}${titles[g]} (${mine.filter((y) => group(y) === g).length})\n${breakdownLine(x)}` : breakdownLine(x);
+    lastGroup = g;
     if (size + l.length + 1 > 3700) break;
     lines.push(l);
     size += l.length + 1;
@@ -1206,7 +1282,7 @@ function breakdownEmbed(items, cols) {
   const rest = mine.length - lines.length;
   if (rest > 0) lines.push(`… and ${rest} more, not shown (the list starts with the ones that do not count)`);
   if (!mine.length) lines.push('No NFT of the rule collections in this wallet.');
-  return new EmbedBuilder().setTitle(`Per-NFT breakdown (${mine.length})`).setColor(0x34495e).setDescription(lines.join('\n').slice(0, 4000)).setFooter({ text: '✅ counted · ⚠️ counted, status unclear (logged) · ❌ not counted' });
+  return new EmbedBuilder().setTitle(`Per-NFT breakdown (${mine.length})`).setColor(0x34495e).setDescription(lines.join('\n').slice(0, 4000)).setFooter({ text: '✅ counted (free) · 🔒 counted (staked) · ⚠️ counted, status unclear (logged) · ❌ not counted' });
 }
 
 // rule drafts between the modal and the role menu (in memory, 15 minutes)
@@ -1433,15 +1509,40 @@ function cooldownLeft(userId, now = Date.now()) {
 }
 const verifyRow = () => new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('hv:verify').setLabel('Verify Holder').setEmoji('🛡️').setStyle(ButtonStyle.Success));
 
-// "Havocz: 3 found · 2 counted · 1 not counted (1 listed for sale)"
+// holders-v5: three groups per collection (a member with no NFT of it gets the first line only):
+//   **Havocz**: 18 found · **17 counted**
+//   ✅ Counted (free): **2**: in the wallet, not frozen
+//   🔒 Counted (staked): **15**: frozen by staking authority `Ff7f…ohHz`
+//   ❌ Not counted (listed / locked by another authority): **1**: 1 listed for sale (`86Qd…8jiC`)
+const authList = (m) =>
+  Object.entries(m || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([a, n]) => (a ? `${n}× \`${short(a)}\`` : `${n}× unknown authority`))
+    .join(', ');
 function collectionLine(rules, col, r) {
   const nm = oneLine(rules.find((x) => x.collection === col)?.collection_name || short(col), 40);
   const counted = r.counts?.[col] || 0;
   const notCounted = r.skipped?.[col] || 0;
+  const stakedN = Math.min(counted, r.staked?.[col] || 0);
+  const free = counted - stakedN;
   const found = Math.max(r.found?.[col] || 0, counted + notCounted);
+  const head = `**${nm}**: ${found} found · **${counted} counted**`;
+  if (!found) return head;
   const ex = r.excluded?.[col] || {};
-  const why = [ex.listed ? `${ex.listed} listed for sale` : '', ex.locked ? `${ex.locked} locked (staked / frozen)` : ''].filter(Boolean).join(', ');
-  return `**${nm}**: ${found} found · **${counted} counted**${notCounted ? ` · ${notCounted} not counted (${why || 'listed / locked'})` : ''}`;
+  const au = r.auth?.[col] || {};
+  const other = notCounted - (ex.listed || 0) - (ex.locked || 0);
+  const why = [
+    ex.listed ? `${ex.listed} listed for sale${authList(au.listed) ? ` (${authList(au.listed)})` : ''}` : '',
+    ex.locked ? `${ex.locked} locked by another authority${authList(au.locked) ? ` (${authList(au.locked)})` : ''}` : '',
+    other > 0 ? `${other} other` : '',
+  ].filter(Boolean).join(', ');
+  return [
+    head,
+    `✅ Counted (free): **${free}**${free ? ': in the wallet, not frozen' : ''}`,
+    `🔒 Counted (staked): **${stakedN}**${stakedN ? `: frozen by staking authority ${authList(au.staked)}` : ''}`,
+    `❌ Not counted (listed / locked by another authority): **${notCounted}**${notCounted ? `: ${why || 'listed / locked'}` : ''}`,
+  ].join('\n');
 }
 function resultText(guild, r) {
   if (r.status === 'no_rules') return 'This server has no holder roles set up yet.';
@@ -1451,7 +1552,7 @@ function resultText(guild, r) {
   const rules = r.rules || [];
   const cols = [...new Set(rules.map((x) => x.collection))];
   for (const col of cols) lines.push(collectionLine(rules, col, r));
-  if (cols.some((c) => r.skipped?.[c])) lines.push('*Listed or locked NFTs do not count. Delist / unstake and they count again within a minute (or press Refresh Roles).*');
+  if (cols.some((c) => r.skipped?.[c])) lines.push('*Listed NFTs, and NFTs locked by another authority, do not count. Delist / unlock and they count again within a minute (or press Refresh Roles).*');
   lines.push(r.chosen?.length ? `Your holder roles: ${r.chosen.map((x) => `<@&${x.role_id}>`).join(', ')}` : 'You do not reach a holder tier here yet.');
   if (r.added?.length) lines.push(`➕ Added: ${r.added.map((id) => `<@&${id}>`).join(', ')}`);
   if (r.removed?.length) lines.push(`➖ Removed: ${r.removed.map((id) => `<@&${id}>`).join(', ')}`);
@@ -1630,6 +1731,9 @@ module.exports = {
   tokenRecordState,
   collectionLine,
   breakdownLine,
+  breakdownEmbed,
+  parseStakingAuthorities,
+  stakingAuthorities,
   desiredRoles,
   applyRoles,
   roleProblem,
@@ -1670,6 +1774,7 @@ module.exports = {
       linkPresses.clear();
       issuedTokens.clear();
       uncertainLogged.clear();
+      Object.assign(staking, { raw: null, set: new Set(), logged: '' });
       drafts.clear();
       lastLog.clear();
       budget.day = '';

@@ -1,6 +1,6 @@
 # Vexo upgrade: progress (single source of truth)
 
-Last updated: 2026-12-13 (Flex + HΛVØCZ supply facts, build "flex-v1"; before: listing detection + members abroad, build "holders-v4"; Phantom signing fix "holders-v3"; Holder Verification "holders-v1"; before: Sales Feed, build "salesfeed-v1"). The full instructions are in `docs/VEXO_UPGRADE_SPEC.md`. The audit and plan are in `docs/VEXO_UPGRADE_PLAN.md`.
+Last updated: 2026-12-15 (staked NFTs count for holder roles, build "holders-v5"; before: Flex + HΛVØCZ supply facts, build "flex-v1"; before: listing detection + members abroad, build "holders-v4"; Phantom signing fix "holders-v3"; Holder Verification "holders-v1"; before: Sales Feed, build "salesfeed-v1"). The full instructions are in `docs/VEXO_UPGRADE_SPEC.md`. The audit and plan are in `docs/VEXO_UPGRADE_PLAN.md`.
 On "resume": read the spec, read this file, run the syntax check and `npm test`, report, wait for OK.
 
 ## Phases
@@ -55,6 +55,18 @@ On "resume": read the spec, read this file, run the syntax check and `npm test`,
 - Commands: `npm run deploy` is needed (new `/nftradar` command), then restart.
 - Not tested for real: Discord buttons in a real server, the real AI research answer quality. Tavily itself was checked live (works).
 - Exact next action for Claude: WAIT. Fix only what the owner reports. When the owner says NFT Radar works, mark phase 3 DONE. Next planned phase: 5 (Full Web3 AI assistant), only after the owner's written OK.
+
+## Fix (2026-12-15): Holder Verification: staked NFTs count (build "holders-v5") — BUILT, WAITING FOR MY TEST
+
+- Problem: the owner's NON-CUSTODIAL staking freezes a HΛVØCZ Core NFT in the owner's wallet with the FreezeDelegate plugin (authority = the staking authority). holders-v4 read every freeze by another address as "locked": a member with 15 staked NFTs got "15 found, 0 counted" and lost the holder role.
+- Fix (`src/holders.js` only): NEW env `STAKING_AUTHORITIES` (comma-separated public addresses, whitespace tolerated, invalid entries ignored with ONE log line that never prints the entry). A Core NFT of the HΛVØCZ collection (built-in Q5gf…aaxf, or MINT_COLLECTION_ADDRESS) whose FreezeDelegate is frozen AND has authority type Address AND an address EXACTLY equal to one of the list = "staked": COUNTS (reason/listing "staked"). A transfer delegate of another, non-staking address on the same NFT = not counted. Everything else is unchanged: marketplace / unknown freeze = not counted, moved out of the wallet = not counted, owner-authority leftover plugins = free. Empty list = exactly the holders-v4 behaviour. Customer servers: other collections are not affected (no per-server list built: assumption, keeps it small).
+- Wording: "Roles refreshed" and admin "Check a wallet" show three groups per collection: ✅ Counted (free) · 🔒 Counted (staked) (authority shortened) · ❌ Not counted (listed / locked by another authority) (listed for sale / locked by another authority, authority shortened). The per-NFT breakdown has the same three group titles (not counted first), STAKED state + 🔒 mark. /setup (home only): "staking authority not set: staked NFTs are not counted" when empty, else "staked NFTs count (N staking authority)".
+- Flex: staked NFTs are in the counted (`held`) ids, so they can be flexed. Sales Feed, Mint Feed, roles logic, webhook: unchanged. Wrongly removed roles come back on the next re-check / Refresh Roles (roles are recomputed from the counts).
+- On-chain check 2026-12-15 (public RPC, read-only): 1009 Core assets in Q5gf…aaxf. 945 without plugins; 24 with leftover Owner plugins (not frozen); 23 frozen by `86QdJzQMhJ8iKjvapfQoLdfw8NARxo7C276KoeRd8jiC` (+ transfer delegate the same) = the escrowless marketplace program 2kmsy…'s listing PDA (its txs: ListNft / BuyCoreV2), 11 owners = LISTED; 17 frozen by `Ff7fK5xb3zcAQUtLMQZF3ijjcHXjqPgZYN41q7aNohHz` (no transfer delegate, 1 has an Owner leftover), 2 owners; Ff7f… is a plain System-owned wallet that signs Core UpdatePlugin / RevokePluginAuthority with a memo = looks like the staking authority (owner must confirm).
+- Tests: `tests/holders.test.js` 51 pass (6 new: env parsing, staked / marketplace / unknown / leftover, exact match, empty env = old behaviour + /setup hint, end to end 15 staked + 2 free + 1 listed incl. wording + breakdown + flex ids, role comes back). 3 old wording expectations updated. `npm test` all pass; shop, boss-gate, rumble-order, rumble-guild pass. qa.test.js NOT run.
+- No SQL. No new slash command (no `npm run deploy`). Render env: add `STAKING_AUTHORITIES`.
+- Backup: `backups/before-holders-v5/` (no .env). Old deploy-pack (flex-v1) copied to `backups/deploy-pack-flex-v1/`.
+- Exact next action for Claude: WAIT for the upload, the env value and the owner's live test.
 
 ## New feature (2026-12-13): Flex + HΛVØCZ supply facts — BUILT, WAITING FOR MY TEST (build "flex-v1")
 
@@ -432,6 +444,7 @@ Planned, not added yet:
 - Phase 6: `PERSONAL_DAILY_AI_LIMIT`
 - (added 2026-11-15) `LOGS_CHANNEL_ID`: HΛVØCZ private logs channel for feature logs (never the shop); /setup can choose it instead.
 - (added 2026-12-07, optional, HΛVØCZ only) `WALLET_CHANNEL_ID`, `WALLET_LOG_CHANNEL_ID`: wallet panel + wallet log fallback; /setup wins.
+- (added 2026-12-15, holders-v5, optional, HΛVØCZ collection only) `STAKING_AUTHORITIES`: public staking authority address(es); empty = staked NFTs do not count.
 - (added 2026-12-11, holders-v1) `PUBLIC_BASE_URL` (verify page address; empty = Render's RENDER_EXTERNAL_URL), optional `HOLDER_WEBHOOK_SECRET`, `HOLDER_REALTIME`, `HOLDER_DAILY_DAS_LIMIT`. Uses the existing `HELIUS_API_KEY`.
 
 ## Decisions made
